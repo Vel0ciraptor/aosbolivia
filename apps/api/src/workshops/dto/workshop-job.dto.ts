@@ -15,9 +15,9 @@ import { Type } from 'class-transformer';
 const VALID_STATES = [
   'INGRESANDO',
   'CHECK_INICIAL',
+  'COTIZACION',
   'TRABAJANDO',
   'TERMINADO',
-  'SALIDA',
   'FINALIZADO',
 ];
 
@@ -210,10 +210,25 @@ export class UpdateWorkshopJobDto {
   @IsString()
   diagnosticoMecanico?: string;
 
-  @ApiProperty({ required: false, description: 'Fotos del diagnóstico' })
+  @ApiProperty({ required: false, description: 'Fotos del diagnóstico / problema' })
   @IsOptional()
   @IsArray()
   diagnosticoImagenes?: string[];
+
+  @ApiProperty({ required: false, description: 'Descripción del trabajo realizado por el mecánico (trazabilidad)' })
+  @IsOptional()
+  @IsString()
+  descripcionTrabajo?: string;
+
+  @ApiProperty({ required: false, description: 'Confirmación manual de cotización por Jefe Mecánico' })
+  @IsOptional()
+  @IsBoolean()
+  cotizacionConfirmada?: boolean;
+
+  @ApiProperty({ required: false, description: 'Archivar vehículo del tablero activo del CRM' })
+  @IsOptional()
+  @IsBoolean()
+  archivedFromCrm?: boolean;
 
   @ApiProperty({ required: false, description: 'Conclusiones de observaciones en la entrega' })
   @IsOptional()
@@ -469,5 +484,23 @@ export class SendApprovalWhatsAppDto {
   @IsOptional()
   @IsString()
   appUrl?: string;
+}
+
+export class ConfirmQuoteDto {
+  @ApiProperty({ description: 'Si la cotización fue confirmada por el cliente' })
+  @IsBoolean()
+  confirmada: boolean;
+}
+
+export class SendPaymentWhatsAppDto {
+  @ApiProperty({ required: false, description: 'Mensaje personalizado revisado en el modal de vista previa' })
+  @IsOptional()
+  @IsString()
+  mensaje?: string;
+
+  @ApiProperty({ required: false, description: 'Teléfono de destino (opcional)' })
+  @IsOptional()
+  @IsString()
+  clienteTelefono?: string;
 }
 

@@ -21,6 +21,7 @@ import {
   Download,
   Check,
   Clock,
+  Archive,
 } from 'lucide-react';
 import { STATUS_FLOW, STATUS_META, WorkshopJob } from './types';
 import HistorialTab from './components/HistorialTab';
@@ -53,7 +54,7 @@ export default function WorkshopCrmPage() {
   const canAdjustCost = isWorkshopAdmin || ['SUPERVISOR', 'CONTABILIDAD'].includes(workshopRole);
 
   const [workTags, setWorkTags] = useState<string[]>([]);
-  const [exchangeRate, setExchangeRate] = useState<number>(11.86);
+  const [exchangeRate, setExchangeRate] = useState<number>(6.96);
 
   // `loading` controla SOLO la carga inicial. Los refrescos de fondo (fetchJobs)
   // no deben ponerlo en true para no desmontar la página con el spinner.
@@ -75,11 +76,12 @@ export default function WorkshopCrmPage() {
   const fetchExchangeRate = useCallback(async () => {
     try {
       const res = await api.get('/workshops/me/exchange-rate');
-      if (res.data?.rate) {
-        setExchangeRate(Number(res.data.rate));
+      const bcbRate = res.data?.oficial || res.data?.bcb || res.data?.rate;
+      if (bcbRate) {
+        setExchangeRate(Number(bcbRate));
       }
     } catch {
-      // fallback sell rate
+      // fallback BCB rate
     }
   }, []);
 
@@ -97,6 +99,16 @@ export default function WorkshopCrmPage() {
   // Actualiza un vehículo en la lista local sin repetir GET /workshops/me/jobs
   const handleJobUpdated = useCallback((jobId: string, patch: Partial<WorkshopJob>) => {
     setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...patch } : j)));
+  }, []);
+
+  const handleArchiveJob = useCallback(async (jobId: string) => {
+    try {
+      await api.post(`/workshops/me/jobs/${jobId}/archive`);
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      setDetailJob((prev) => (prev?.id === jobId ? null : prev));
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'No se pudo enviar al historial.');
+    }
   }, []);
 
   const handleDownloadPdf = useCallback(async (jobId: string) => {
@@ -203,21 +215,19 @@ export default function WorkshopCrmPage() {
         <div className="flex items-center gap-2">
           <button
             onClick={() => setActiveTab('jobs')}
-            className={`px-4 py-2 rounded-xl text-sm font-bold transition-colors flex items-center gap-2 ${
-              activeTab === 'jobs'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-            }`}
+            className={`px-4 py-2 rounded-xl text-sm font-bold transition-colors flex items-center gap-2 ${activeTab === 'jobs'
+              ? 'bg-zinc-800 text-zinc-100'
+              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
+              }`}
           >
             <Car className="w-4 h-4" /> Vehículos
           </button>
           <button
             onClick={() => setActiveTab('historial')}
-            className={`px-4 py-2 rounded-xl text-sm font-bold transition-colors flex items-center gap-2 ${
-              activeTab === 'historial'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-            }`}
+            className={`px-4 py-2 rounded-xl text-sm font-bold transition-colors flex items-center gap-2 ${activeTab === 'historial'
+              ? 'bg-zinc-800 text-zinc-100'
+              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
+              }`}
           >
             <History className="w-4 h-4" /> Historial
           </button>
@@ -225,7 +235,10 @@ export default function WorkshopCrmPage() {
       )}
 
       {activeTab === 'historial' && !isMechanic && (
-        <HistorialTab canEditHours={canEditHours} />
+        <HistorialTab
+          canEditHours={canEditHours}
+          onOpenHistoryReport={(html) => setReportHtml(html)}
+        />
       )}
 
       {activeTab === 'jobs' && (
@@ -238,28 +251,25 @@ export default function WorkshopCrmPage() {
                 <button
                   key={s}
                   onClick={() => setStatusFilter(statusFilter === s ? 'ALL' : s)}
-                  className={`p-4 border rounded-2xl transition-all text-left ${
-                    statusFilter === s
-                      ? `${meta.bg} border-2`
-                      : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700'
-                  }`}
+                  className={`p-4 border rounded-2xl transition-all text-left ${statusFilter === s
+                    ? `${meta.bg} border-2`
+                    : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700'
+                    }`}
                 >
                   <div className="flex items-center gap-2 mb-2">
                     <Icon
                       className={`w-4 h-4 ${statusFilter === s ? meta.color : 'text-zinc-500'}`}
                     />
                     <span
-                      className={`text-[10px] font-bold uppercase tracking-wider ${
-                        statusFilter === s ? meta.color : 'text-zinc-500'
-                      }`}
+                      className={`text-[10px] font-bold uppercase tracking-wider ${statusFilter === s ? meta.color : 'text-zinc-500'
+                        }`}
                     >
                       {meta.label}
                     </span>
                   </div>
                   <p
-                    className={`text-2xl font-extrabold ${
-                      statusFilter === s ? 'text-zinc-100' : 'text-zinc-300'
-                    }`}
+                    className={`text-2xl font-extrabold ${statusFilter === s ? 'text-zinc-100' : 'text-zinc-300'
+                      }`}
                   >
                     {stats[s]}
                   </p>
@@ -348,17 +358,18 @@ export default function WorkshopCrmPage() {
                         <StatusIcon className="w-2.5 h-2.5" />
                         {meta.label}
                       </span>
-                      {job.autorizacionEstado === 'APROBADO' ? (
+                      {job.cotizacionConfirmada || job.autorizacionEstado === 'APROBADO' ? (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
                           <Check className="w-2.5 h-2.5" />
-                          Aprobado
+                          Confirmada
                         </span>
-                      ) : job.autorizacionEstado === 'PENDIENTE_APROBACION' ? (
+                      ) : job.estado === 'COTIZACION' &&
+                        job.autorizacionEstado === 'PENDIENTE_APROBACION' ? (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-amber-500/10 border border-amber-500/30 text-amber-400">
                           <Clock className="w-2.5 h-2.5 animate-pulse" />
-                          Pendiente WhatsApp
+                          Cotiz. enviada
                         </span>
-                      ) : job.autorizacionEstado === 'RECHAZADO' ? (
+                      ) : job.estado === 'COTIZACION' && job.autorizacionEstado === 'RECHAZADO' ? (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-red-500/10 border border-red-500/30 text-red-400">
                           <X className="w-2.5 h-2.5" />
                           Rechazado
@@ -434,8 +445,31 @@ export default function WorkshopCrmPage() {
                         })}
                       </span>
                       <div className="flex items-center gap-1">
+                        {isMechanic &&
+                          (job.estado === 'CHECK_INICIAL' || job.estado === 'TRABAJANDO') &&
+                          nextStatus &&
+                          nextMeta && (
+                            <button
+                              onClick={() => setStatusModalJob(job)}
+                              className="px-2 py-1 bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold rounded transition-colors flex items-center gap-0.5"
+                              title={`Pasar a: ${nextMeta.label}`}
+                            >
+                              {React.createElement(nextMeta.icon, { className: 'w-2.5 h-2.5' })}
+                              <span className="hidden sm:inline">{nextMeta.label}</span>
+                            </button>
+                          )}
                         {!isMechanic && (
                           <>
+                            {job.estado === 'FINALIZADO' && (
+                              <button
+                                onClick={() => handleArchiveJob(job.id)}
+                                className="px-2 py-1 bg-emerald-700 hover:bg-emerald-600 text-white text-[10px] font-bold rounded transition-colors flex items-center gap-0.5"
+                                title="Sacar del CRM y guardar en Historial"
+                              >
+                                <Archive className="w-2.5 h-2.5" />
+                                <span className="hidden sm:inline">Historial</span>
+                              </button>
+                            )}
                             {nextStatus && nextMeta && (
                               <button
                                 onClick={() => setStatusModalJob(job)}
@@ -498,6 +532,7 @@ export default function WorkshopCrmPage() {
         onOpenStatusModal={(j) => setStatusModalJob(j)}
         onOpenEdit={openEdit}
         onOpenReport={handleDownloadPdf}
+        onArchive={handleArchiveJob}
       />
 
       <StatusChangeModal

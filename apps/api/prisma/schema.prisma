@@ -294,8 +294,9 @@ model WorkshopJob {
   fotoTablero               String?
   diagnosticoMecanico       String?
   diagnosticoImagenes       Json?
+  descripcionTrabajo        String?         // Trazabilidad del trabajo realizado por el mecánico
 
-  // ── Autorización WhatsApp ──
+  // ── Autorización WhatsApp y Confirmación Jefe Mecánico ──
   autorizacionEstado        String          @default("SIN_SOLICITAR") // SIN_SOLICITAR | PENDIENTE_APROBACION | APROBADO | RECHAZADO | EXPIRADO
   autorizacionToken         String?         @unique
   autorizacionTokenExpira   DateTime?
@@ -305,6 +306,9 @@ model WorkshopJob {
   autorizacionUserAgent     String?
   autorizacionFirma         String?
   autorizacionRechazoMotivo String?
+  cotizacionConfirmada      Boolean         @default(false)
+  cotizacionConfirmadaPor   String?
+  cotizacionConfirmadaEn    DateTime?
 
   // ── Salida e Informe Económico ──
   conclusionesEntrega       String?
@@ -313,6 +317,7 @@ model WorkshopJob {
   aplicaIva                 Boolean         @default(false)
   porcentajeIva             Decimal?        @default(13)
   tipoCambioAplicado        Decimal?
+  archivedFromCrm           Boolean         @default(false)
 
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
@@ -634,4 +639,48 @@ model Notification {
 
   @@index([workshopId, leida, createdAt])
   @@map("notifications")
+}
+
+// ─────────────────────────────────────────────
+// HISTORIAL UNIVERSAL DE VEHÍCULOS POR PLACA
+// ─────────────────────────────────────────────
+
+model VehicleHistoryRecord {
+  id                  String   @id @default(cuid())
+  jobId               String?  @unique
+  workshopId          String
+  workshopNombre      String
+  placa               String?
+  placaNormalizada    String
+  marca               String
+  modelo              String
+  anio                Int
+  kilometraje         Int?
+  nivelCombustible    String?
+  clienteNombre       String
+  clienteTelefono     String?
+  problema            String
+  diagnosticoMecanico String?
+  descripcionTrabajo  String?
+  conclusionesEntrega String?
+  tipoTrabajo         Json?
+  trabajosRealizados  Json?
+  piezasUsadas        Json?
+  mecanicos           Json?
+  fotosProblema       Json?
+  fotosSolucionado    Json?
+  fotoTablero         String?
+  trazabilidadLogs    Json?
+  totalUsd            Decimal?
+  totalBob            Decimal?
+  tipoCambioBcb       Decimal?
+  pdfHtml             String   @db.Text
+  fechaIngreso        DateTime
+  fechaFinalizado     DateTime @default(now())
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([placaNormalizada])
+  @@index([workshopId])
+  @@map("vehicle_history_records")
 }

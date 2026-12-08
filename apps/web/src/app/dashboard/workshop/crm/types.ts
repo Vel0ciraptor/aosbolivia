@@ -3,7 +3,8 @@ import {
   ClipboardList,
   Wrench,
   CheckCircle2,
-  ArrowRight,
+  FileText,
+  ShieldCheck,
 } from 'lucide-react';
 
 export interface ServicioRealizado {
@@ -49,7 +50,14 @@ export interface PartNeed {
   yaUsadoEn?: string | null;
   usadoPorNombre?: string | null;
   inventoryItemId?: string;
-  inventoryItem?: { id: string; nombre: string; stock: number; precioUnitario?: number | null };
+  inventoryItem?: {
+    id: string;
+    nombre: string;
+    stock: number;
+    unidad?: string;
+    categoria?: string;
+    precioUnitario?: number | null;
+  } | null;
 }
 
 export interface MaterialRequest {
@@ -107,26 +115,78 @@ export interface WorkshopJob {
   checkpoints?: Checkpoint[];
   partNeeds?: PartNeed[];
 
-  // Campos v4
+  // Campos de flujo y trazabilidad
   nivelCombustible?: string | null;
   combustibleRegistradoPor?: string | null;
   combustibleRegistradoEn?: string | null;
   fotoTablero?: string | null;
   diagnosticoMecanico?: string | null;
   diagnosticoImagenes?: string[];
-  autorizacionEstado?: 'PENDIENTE_APROBACION' | 'APROBADO' | 'RECHAZADO' | 'EXPIRADO' | null;
+  descripcionTrabajo?: string | null;
+  autorizacionEstado?: 'SIN_SOLICITAR' | 'PENDIENTE_APROBACION' | 'APROBADO' | 'RECHAZADO' | 'EXPIRADO' | null;
   autorizacionToken?: string | null;
   autorizacionTokenExpira?: string | null;
   autorizacionPresupuesto?: any;
   autorizacionDecididoEn?: string | null;
   autorizacionFirma?: string | null;
   autorizacionRechazoMotivo?: string | null;
+  cotizacionConfirmada?: boolean;
+  cotizacionConfirmadaPor?: string | null;
+  cotizacionConfirmadaEn?: string | null;
   conclusionesEntrega?: string | null;
   descuentoTipo?: 'PORCENTAJE' | 'FIJO' | null;
   descuentoValor?: number | null;
   aplicaIva?: boolean;
   porcentajeIva?: number;
   tipoCambioAplicado?: number | null;
+  archivedFromCrm?: boolean;
+}
+
+export interface VehicleHistoryRecord {
+  id: string;
+  jobId?: string | null;
+  workshopId: string;
+  workshopNombre: string;
+  isOwnWorkshop: boolean;
+  placa?: string | null;
+  placaNormalizada: string;
+  marca: string;
+  modelo: string;
+  anio: number;
+  kilometraje?: number | null;
+  nivelCombustible?: string | null;
+  clienteNombre: string;
+  clienteTelefono?: string | null;
+  problema: string;
+  diagnosticoMecanico?: string | null;
+  descripcionTrabajo?: string | null;
+  conclusionesEntrega?: string | null;
+  tipoTrabajo?: { categorias?: string[]; otro?: string } | null;
+  trabajosRealizados?: ServicioRealizado[] | null;
+  piezasUsadas?: {
+    nombre: string;
+    cantidad: number;
+    esInsumo: boolean;
+    precioUnitario: number;
+    total: number;
+    yaUsado: boolean;
+  }[] | null;
+  mecanicos?: string[] | null;
+  fotosProblema?: string[] | null;
+  fotosSolucionado?: string[] | null;
+  fotoTablero?: string | null;
+  trazabilidadLogs?: {
+    estado: string;
+    observaciones?: string;
+    firmaUsuarioNombre?: string;
+    firmaUsuarioRol?: string;
+    createdAt: string;
+  }[] | null;
+  totalUsd?: number | null;
+  totalBob?: number | null;
+  tipoCambioBcb?: number | null;
+  fechaIngreso: string;
+  fechaFinalizado: string;
 }
 
 export interface JobFormData {
@@ -154,9 +214,9 @@ export const EMPTY_FORM: JobFormData = {
 export const STATUS_FLOW = [
   'INGRESANDO',
   'CHECK_INICIAL',
+  'COTIZACION',
   'TRABAJANDO',
   'TERMINADO',
-  'SALIDA',
   'FINALIZADO',
 ];
 
@@ -165,17 +225,24 @@ export const STATUS_META: Record<
   { label: string; icon: any; color: string; bg: string; next?: string }
 > = {
   INGRESANDO: {
-    label: 'Ingresando',
+    label: 'Inicial',
     icon: Car,
     color: 'text-blue-400',
     bg: 'bg-blue-500/10 border-blue-500/20',
     next: 'CHECK_INICIAL',
   },
   CHECK_INICIAL: {
-    label: 'Check List',
+    label: 'Check',
     icon: ClipboardList,
     color: 'text-amber-400',
     bg: 'bg-amber-500/10 border-amber-500/20',
+    next: 'COTIZACION',
+  },
+  COTIZACION: {
+    label: 'Cotización',
+    icon: FileText,
+    color: 'text-cyan-400',
+    bg: 'bg-cyan-500/10 border-cyan-500/20',
     next: 'TRABAJANDO',
   },
   TRABAJANDO: {
@@ -186,15 +253,8 @@ export const STATUS_META: Record<
     next: 'TERMINADO',
   },
   TERMINADO: {
-    label: 'Terminado',
-    icon: CheckCircle2,
-    color: 'text-emerald-400',
-    bg: 'bg-emerald-500/10 border-emerald-500/20',
-    next: 'SALIDA',
-  },
-  SALIDA: {
-    label: 'Salida',
-    icon: ArrowRight,
+    label: 'Revisión',
+    icon: ShieldCheck,
     color: 'text-orange-400',
     bg: 'bg-orange-500/10 border-orange-500/20',
     next: 'FINALIZADO',
@@ -242,7 +302,9 @@ export function calcJobTotals(
     ? serviciosRealizados.reduce((s, x) => s + (Number(x.precio) || 0), 0)
     : Number(detailJob?.precioServicio) || 0;
   const baseRep = (partNeeds || []).reduce(
-    (s, p) => s + (Number(p.precioUnitario) || 0) * p.cantidad,
+    (s, p) =>
+      s +
+      (Number(p.precioUnitario ?? p.inventoryItem?.precioUnitario ?? 0) || 0) * p.cantidad,
     0,
   );
   const baseMO = Number(detailJob?.precioManoObra) || 0;
@@ -261,7 +323,7 @@ export function calcJobTotals(
     ? (baseImponible * (detailJob.porcentajeIva || 13)) / 100
     : 0;
   const totalUsd = baseImponible + ivaMonto;
-  const rate = detailJob?.tipoCambioAplicado || exchangeRate || 11.86;
+  const rate = detailJob?.tipoCambioAplicado || exchangeRate || 6.96;
   const totalBob = totalUsd * rate;
 
   return {
@@ -276,4 +338,3 @@ export function calcJobTotals(
     rate,
   };
 }
-

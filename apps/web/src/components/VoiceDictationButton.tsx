@@ -6,7 +6,8 @@ import { Mic, MicOff, Loader2 } from 'lucide-react';
 interface VoiceDictationButtonProps {
   onTranscript: (text: string) => void;
   className?: string;
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'lg';
+  label?: string;
   title?: string;
   disabled?: boolean;
 }
@@ -15,6 +16,7 @@ export default function VoiceDictationButton({
   onTranscript,
   className = '',
   size = 'md',
+  label,
   title = 'Dictar por voz (Español)',
   disabled = false,
 }: VoiceDictationButtonProps) {
@@ -124,21 +126,31 @@ export default function VoiceDictationButton({
         onClick={toggleListening}
         disabled={disabled}
         title={isListening ? 'Detener dictado' : title}
-        className={`p-1.5 rounded-lg transition-all duration-200 flex items-center justify-center ${
+        className={`${
+          size === 'lg'
+            ? 'px-4 py-3 rounded-2xl text-sm font-bold gap-2.5 border'
+            : 'p-1.5 rounded-lg gap-1.5'
+        } transition-all duration-200 flex items-center justify-center ${
           disabled
-            ? 'text-zinc-600 cursor-not-allowed opacity-50'
+            ? 'text-zinc-600 cursor-not-allowed opacity-50 border-zinc-800 bg-zinc-900'
             : isListening
-              ? 'bg-red-500/20 text-red-400 border border-red-500/40 animate-pulse scale-105'
-              : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
+              ? 'bg-red-500/20 text-red-300 border-red-500/50 animate-pulse scale-[1.02]'
+              : size === 'lg'
+                ? 'bg-purple-600 hover:bg-purple-700 text-white border-purple-500 shadow-lg'
+                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
         } ${className}`}
       >
         {isListening ? (
-          <span className="flex items-center gap-1">
-            <Mic className={`${size === 'sm' ? 'w-3.5 h-3.5' : 'w-4 h-4'} text-red-500 animate-pulse`} />
-            <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping" />
+          <span className="flex items-center gap-2">
+            <Mic className={`${size === 'sm' ? 'w-3.5 h-3.5' : size === 'lg' ? 'w-5 h-5' : 'w-4 h-4'} text-red-400 animate-pulse`} />
+            <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+            {(label || size === 'lg') && <span>Escuchando... Toca para parar</span>}
           </span>
         ) : (
-          <Mic className={size === 'sm' ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+          <>
+            <Mic className={size === 'sm' ? 'w-3.5 h-3.5' : size === 'lg' ? 'w-5 h-5' : 'w-4 h-4'} />
+            {label && <span>{label}</span>}
+          </>
         )}
       </button>
       {errorMessage && (

@@ -47,6 +47,8 @@ import {
   ApproveMaterialRequestDto,
   DeliverMaterialRequestDto,
   SendApprovalWhatsAppDto,
+  ConfirmQuoteDto,
+  SendPaymentWhatsAppDto,
 } from './dto/workshop-job.dto';
 import {
   CreateInventoryItemDto,
@@ -126,12 +128,17 @@ export class WorkshopsController {
 
   @Get('me/jobs')
   @ApiOperation({ summary: 'Listar vehículos en CRM del taller' })
-  listMyJobs(@Req() req: any, @Query('estado') estado?: string) {
+  listMyJobs(
+    @Req() req: any,
+    @Query('estado') estado?: string,
+    @Query('includeArchived') includeArchived?: string,
+  ) {
     return this.workshopsService.findJobs(
       req.user.workshopId,
       estado,
       req.user.workshopUserRole,
       req.user.id,
+      includeArchived === 'true',
     );
   }
 
@@ -366,7 +373,41 @@ export class WorkshopsController {
   @Get('me/inventory')
   @ApiOperation({ summary: 'Listar inventario del taller' })
   listInventory(@Req() req: any, @Query('categoria') categoria?: string) {
-    return this.workshopsService.findInventory(req.user.workshopId, categoria);
+    return this.workshopsService.findInventory(
+      req.user.workshopId,
+      categoria,
+      req.user.workshopUserRole,
+    );
+  }
+
+  @Get('me/vehicle-history')
+  @ApiOperation({ summary: 'Historial universal de vehículos por placa (con PDF guardado)' })
+  getUniversalVehicleHistory(
+    @Req() req: any,
+    @Query('placa') placa?: string,
+    @Query('q') q?: string,
+    @Query('scope') scope?: string,
+  ) {
+    return this.workshopsService.getUniversalVehicleHistory(
+      req.user.workshopId,
+      { placa, q, scope },
+    );
+  }
+
+  @Get('me/vehicle-history/:recordId/report')
+  @ApiOperation({ summary: 'Obtener el PDF HTML guardado de un registro histórico por placa' })
+  async getUniversalHistoryReport(
+    @Req() req: any,
+    @Param('recordId') recordId: string,
+    @Res() res: Response,
+  ) {
+    const html = await this.workshopsService.getUniversalHistoryReport(
+      req.user.workshopId,
+      recordId,
+      req.user.workshopUserRole,
+    );
+    res.set({ 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
   }
 
   @Post('me/inventory')
@@ -582,13 +623,56 @@ export class WorkshopsController {
     );
   }
 
+  @Patch('me/jobs/:id/confirm-quote')
+  @ApiOperation({ summary: 'Confirmar con viñeta que el cliente aprobó la cotización (Jefe Mecánico)' })
+  confirmQuote(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body() dto: ConfirmQuoteDto,
+  ) {
+    return this.workshopsService.confirmQuote(
+      req.user.workshopId,
+      id,
+      dto.confirmada,
+      {
+        id: req.user.id,
+        name: req.user.name,
+        role: req.user.workshopUserRole || req.user.role,
+      },
+    );
+  }
+
+  @Post('me/jobs/:id/archive')
+  @ApiOperation({ summary: 'Archivar vehículo finalizado del tablero CRM (conserva su historial y PDF)' })
+  archiveJob(@Req() req: any, @Param('id') id: string) {
+    return this.workshopsService.archiveJobFromCrm(
+      req.user.workshopId,
+      id,
+      req.user.workshopUserRole,
+    );
+  }
+
+  @Get('me/jobs/:id/whatsapp-ready-preview')
+  @ApiOperation({ summary: 'Previsualizar mensaje contable de WhatsApp antes de enviar al cliente' })
+  previewReadyWhatsApp(@Req() req: any, @Param('id') id: string) {
+    return this.workshopsService.getVehicleReadyWhatsAppPreview(
+      req.user.workshopId,
+      id,
+    );
+  }
+
   @Post('me/jobs/:id/whatsapp-ready')
-  @ApiOperation({ summary: 'Enviar notificación por WhatsApp de vehículo terminado/listo' })
-  sendReadyWhatsApp(@Req() req: any, @Param('id') id: string) {
+  @ApiOperation({ summary: 'Enviar notificación por WhatsApp con detalle contable de pago y recojo' })
+  sendReadyWhatsApp(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body() dto?: SendPaymentWhatsAppDto,
+  ) {
     return this.workshopsService.sendVehicleReadyWhatsApp(
       req.user.workshopId,
       id,
       req.user.id,
+      dto,
     );
   }
 

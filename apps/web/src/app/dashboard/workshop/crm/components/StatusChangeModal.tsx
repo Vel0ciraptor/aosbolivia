@@ -43,6 +43,25 @@ export default function StatusChangeModal({
   };
 
   const prev = prevStatusOf(job.estado);
+  const missingInicial =
+    job.estado === 'INGRESANDO' &&
+    (!job.kilometraje ||
+      !job.nivelCombustible ||
+      (job.mecanicosAsignados || []).length === 0);
+  const missingQuoteConfirm =
+    job.estado === 'COTIZACION' &&
+    !job.cotizacionConfirmada &&
+    job.autorizacionEstado !== 'APROBADO';
+
+  const blockReason = missingInicial
+    ? !job.kilometraje
+      ? 'Primero registra el kilometraje de ingreso.'
+      : !job.nivelCombustible
+        ? 'Primero selecciona el nivel de combustible.'
+        : 'Primero asigna un mecánico responsable al vehículo.'
+    : missingQuoteConfirm
+      ? 'Marca la viñeta de "Cotización confirmada por el cliente" antes de pasar a Trabajando.'
+      : null;
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -150,6 +169,12 @@ export default function StatusChangeModal({
           )}
         </div>
 
+        {blockReason && (
+          <div className="mb-4 p-3 bg-amber-950/30 border border-amber-500/30 rounded-xl text-xs text-amber-300">
+            {blockReason}
+          </div>
+        )}
+
         <div className="space-y-1.5 mb-6">
           <label className="text-xs font-semibold text-zinc-300">Observaciones (opcional)</label>
           <textarea
@@ -185,7 +210,7 @@ export default function StatusChangeModal({
                   job.estado === 'FINALIZADO' ? 'INGRESANDO' : STATUS_META[job.estado]?.next!;
                 handleStatusChange(target);
               }}
-              disabled={changingStatus || (job.estado === 'INGRESANDO' && !job.kilometraje)}
+              disabled={changingStatus || !!blockReason}
               className={`px-5 py-2.5 font-bold rounded-xl text-sm transition-all flex items-center gap-2 disabled:opacity-50 ${
                 job.estado === 'FINALIZADO'
                   ? 'bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-zinc-950'
@@ -215,4 +240,3 @@ export default function StatusChangeModal({
     </div>
   );
 }
-

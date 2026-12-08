@@ -6,16 +6,15 @@ import VoiceDictationButton from '../../../../../components/VoiceDictationButton
 import {
   AlertCircle,
   AlertTriangle,
+  Archive,
   Camera,
   Check,
   CheckCircle2,
   ChevronRight,
   ClipboardList,
-  Clock,
   DollarSign,
   Download,
   Edit2,
-  ExternalLink,
   FileText,
   Fuel,
   History,
@@ -45,7 +44,6 @@ import {
   FUEL_LEVELS,
   JobFormData,
   JobLog,
-  MaterialRequest,
   PartNeed,
   STATUS_FLOW,
   STATUS_META,
@@ -57,9 +55,8 @@ import {
 } from '../types';
 import {
   CostAdjustmentModal,
-  MaterialRequestModal,
   SignatureModal,
-  SuggestedMaterialsModal,
+  WhatsAppPaymentPreviewModal,
 } from './JobSubModals';
 
 interface JobDetailModalProps {
@@ -78,6 +75,7 @@ interface JobDetailModalProps {
   onOpenStatusModal: (job: WorkshopJob) => void;
   onOpenEdit: (job: WorkshopJob) => void;
   onOpenReport: (jobId: string) => void;
+  onArchive?: (jobId: string) => Promise<void> | void;
 }
 
 export default function JobDetailModal({
@@ -87,8 +85,6 @@ export default function JobDetailModal({
   exchangeRate,
   isMechanic,
   isWorkshopAdmin,
-  canApproveMaterials,
-  canDeliverMaterials,
   canAdjustCost,
   onClose,
   onJobUpdated,
@@ -96,6 +92,7 @@ export default function JobDetailModal({
   onOpenStatusModal,
   onOpenEdit,
   onOpenReport,
+  onArchive,
 }: JobDetailModalProps) {
   const [detailJob, setDetailJob] = useState<WorkshopJob | null>(job);
   const [detailLogs, setDetailLogs] = useState<JobLog[]>([]);
@@ -137,20 +134,17 @@ export default function JobDetailModal({
 
   const [diagnosticoInput, setDiagnosticoInput] = useState('');
   const [savingDiagnostico, setSavingDiagnostico] = useState(false);
+  const [descripcionTrabajoInput, setDescripcionTrabajoInput] = useState('');
+  const [savingTrabajoDesc, setSavingTrabajoDesc] = useState(false);
   const [conclusionesInput, setConclusionesInput] = useState('');
   const [savingConclusiones, setSavingConclusiones] = useState(false);
-  const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
-  const [sendingReadyWhatsApp, setSendingReadyWhatsApp] = useState(false);
 
-  const [materialRequests, setMaterialRequests] = useState<MaterialRequest[]>([]);
-  const [isMaterialReqOpen, setIsMaterialReqOpen] = useState(false);
-  const [matReqItemId, setMatReqItemId] = useState('');
-  const [matReqQty, setMatReqQty] = useState('1');
-  const [matReqNotas, setMatReqNotas] = useState('');
-  const [savingMatReq, setSavingMatReq] = useState(false);
+  const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
+  const [confirmingQuote, setConfirmingQuote] = useState(false);
+  const [usingPartId, setUsingPartId] = useState<string | null>(null);
+
   const [addingServicioId, setAddingServicioId] = useState('');
   const [catalogServices, setCatalogServices] = useState<any[]>([]);
-  const [isLoadSuggestedOpen, setIsLoadSuggestedOpen] = useState(false);
 
   const [costModalOpen, setCostModalOpen] = useState(false);
   const [costJustification, setCostJustification] = useState('');
@@ -160,6 +154,16 @@ export default function JobDetailModal({
   const [editPrecioServicio, setEditPrecioServicio] = useState('');
   const [costAudits, setCostAudits] = useState<CostAudit[]>([]);
   const [savingCost, setSavingCost] = useState(false);
+
+  // Modal Vista Previa WhatsApp Contable (Etapa 5 - Revisión Supervisor)
+  const [waPreviewOpen, setWaPreviewOpen] = useState(false);
+  const [waPreviewLoading, setWaPreviewLoading] = useState(false);
+  const [waPreviewSending, setWaPreviewSending] = useState(false);
+  const [waPreviewPhone, setWaPreviewPhone] = useState('');
+  const [waPreviewMsg, setWaPreviewMsg] = useState('');
+  const [waPreviewTotals, setWaPreviewTotals] = useState({ usd: 0, bob: 0, rate: 6.96 });
+
+  const canEditAccounting = isWorkshopAdmin || canAdjustCost;
 
   const syncDetailStates = (data: WorkshopJob) => {
     setDetailJob(data);
@@ -173,6 +177,7 @@ export default function JobDetailModal({
     setHorasFinalesInput(data.horasTrabajadasFinal != null ? String(data.horasTrabajadasFinal) : '');
     setFechaPagoInput(data.fechaPagoHoras ? String(data.fechaPagoHoras).substring(0, 10) : '');
     setDiagnosticoInput(data.diagnosticoMecanico || '');
+    setDescripcionTrabajoInput(data.descripcionTrabajo || '');
     setConclusionesInput(data.conclusionesEntrega || '');
     setPartEdits({});
     setKmInput(data.kilometraje != null ? String(data.kilometraje) : '');
@@ -189,13 +194,6 @@ export default function JobDetailModal({
     });
   };
 
-  const fetchMaterialRequests = async (jobId: string) => {
-    try {
-      const res = await api.get('/workshops/me/materials', { params: { jobId } });
-      setMaterialRequests(res.data || []);
-    } catch {}
-  };
-
   useEffect(() => {
     if (!job) {
       setDetailJob(null);
@@ -205,41 +203,41 @@ export default function JobDetailModal({
     setDetailJob(job);
     setLoadingDetail(true);
     setShowAdminPrevEdit(false);
+    setWaPreviewOpen(false);
 
     (async () => {
       try {
         const res = await api.get(`/workshops/me/jobs/${job.id}`);
         if (!cancelled) syncDetailStates(res.data);
-        api
-          .get('/workshops/me/users')
-          .then((r) => {
-            if (!cancelled) {
-              setTeamUsers(
-                (r.data || []).filter(
-                  (u: any) => ['MECANICO', 'JEFE_MECANICO'].includes(u.role) && u.status !== 'INACTIVE',
-                ),
-              );
-            }
-          })
-          .catch(() => {});
-        api
-          .get('/workshops/me/materials', { params: { jobId: job.id } })
-          .then((r) => {
-            if (!cancelled) setMaterialRequests(r.data || []);
-          })
-          .catch(() => {});
-        api
-          .get('/workshops/me/services')
-          .then((r) => {
-            if (!cancelled) setCatalogServices(r.data || []);
-          })
-          .catch(() => {});
+
         api
           .get('/workshops/me/inventory')
           .then((r) => {
             if (!cancelled) setInventoryItems(r.data || []);
           })
           .catch(() => {});
+
+        if (!isMechanic) {
+          api
+            .get('/workshops/me/users')
+            .then((r) => {
+              if (!cancelled) {
+                setTeamUsers(
+                  (r.data || []).filter(
+                    (u: any) =>
+                      ['MECANICO', 'JEFE_MECANICO'].includes(u.role) && u.status !== 'INACTIVE',
+                  ),
+                );
+              }
+            })
+            .catch(() => {});
+          api
+            .get('/workshops/me/services')
+            .then((r) => {
+              if (!cancelled) setCatalogServices(r.data || []);
+            })
+            .catch(() => {});
+        }
       } catch (err) {
         console.error(err);
       } finally {
@@ -250,7 +248,7 @@ export default function JobDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [job]);
+  }, [job, isMechanic]);
 
   const allWorkTags = useMemo(() => {
     const base = TRABAJOS_TIPOS.filter((t) => t !== 'Otro');
@@ -304,11 +302,25 @@ export default function JobDetailModal({
     setSavingDiagnostico(true);
     try {
       const res = await api.put(`/workshops/me/jobs/${detailJob.id}`, { diagnosticoMecanico: text });
-      applyJobPatch(res.data);
+      applyJobPatch({ diagnosticoMecanico: res.data?.diagnosticoMecanico ?? text });
     } catch (err: any) {
-      alert(err.response?.data?.message || 'No se pudo guardar el diagnóstico.');
+      alert(err.response?.data?.message || 'No se pudo guardar la descripción.');
     } finally {
       setSavingDiagnostico(false);
+    }
+  };
+
+  const saveDescripcionTrabajo = async (val?: string) => {
+    const text = val !== undefined ? val : descripcionTrabajoInput;
+    if ((detailJob.descripcionTrabajo || '') === text) return;
+    setSavingTrabajoDesc(true);
+    try {
+      const res = await api.put(`/workshops/me/jobs/${detailJob.id}`, { descripcionTrabajo: text });
+      applyJobPatch({ descripcionTrabajo: res.data?.descripcionTrabajo ?? text });
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'No se pudo guardar el detalle del trabajo.');
+    } finally {
+      setSavingTrabajoDesc(false);
     }
   };
 
@@ -326,19 +338,7 @@ export default function JobDetailModal({
     }
   };
 
-  const handleRequestAppApproval = async () => {
-    setSendingWhatsApp(true);
-    try {
-      await api.post(`/workshops/me/jobs/${detailJob.id}/request-approval`);
-      applyJobPatch({ autorizacionEstado: 'PENDIENTE_APROBACION' });
-      alert('Presupuesto enviado. El cliente lo verá en su app (Seguimiento) para aprobar o rechazar con firma.');
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'No se pudo solicitar la aprobación.');
-    } finally {
-      setSendingWhatsApp(false);
-    }
-  };
-
+  // Etapa 3 (Cotización - Jefe Mecánico): Enviar cotización por WhatsApp
   const handleSendWhatsAppApproval = async () => {
     setSendingWhatsApp(true);
     try {
@@ -346,7 +346,13 @@ export default function JobDetailModal({
         appUrl: window.location.origin,
       });
       const { waMeUrl, whatsappUrl, token } = res.data;
-      applyJobPatch({ autorizacionEstado: 'PENDIENTE_APROBACION', autorizacionToken: token });
+      applyJobPatch({
+        autorizacionEstado: 'PENDIENTE_APROBACION',
+        autorizacionToken: token,
+        cotizacionConfirmada: false,
+        cotizacionConfirmadaPor: null,
+        cotizacionConfirmadaEn: null,
+      });
       const link = waMeUrl || whatsappUrl;
       if (link) window.open(link, '_blank');
     } catch (err: any) {
@@ -356,17 +362,61 @@ export default function JobDetailModal({
     }
   };
 
-  const handleSendWhatsAppReady = async () => {
-    setSendingReadyWhatsApp(true);
+  // Etapa 3 (Cotización - Jefe Mecánico): Viñeta de confirmación
+  const handleToggleCotizacionConfirmada = async () => {
+    const next = !(detailJob.cotizacionConfirmada || detailJob.autorizacionEstado === 'APROBADO');
+    setConfirmingQuote(true);
     try {
-      const res = await api.post(`/workshops/me/jobs/${detailJob.id}/whatsapp-ready`);
-      const { waMeUrl, whatsappUrl } = res.data;
-      const link = waMeUrl || whatsappUrl;
+      const res = await api.patch(`/workshops/me/jobs/${detailJob.id}/confirm-quote`, {
+        confirmada: next,
+      });
+      applyJobPatch({
+        cotizacionConfirmada: res.data.cotizacionConfirmada,
+        cotizacionConfirmadaPor: res.data.cotizacionConfirmadaPor,
+        cotizacionConfirmadaEn: res.data.cotizacionConfirmadaEn,
+        autorizacionEstado: res.data.autorizacionEstado,
+      });
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'No se pudo actualizar la confirmación.');
+    } finally {
+      setConfirmingQuote(false);
+    }
+  };
+
+  // Etapa 5 (Revisión Supervisor): Abrir modal vista previa mensaje contable WhatsApp
+  const handleOpenWhatsAppPaymentPreview = async () => {
+    setWaPreviewLoading(true);
+    try {
+      const res = await api.get(`/workshops/me/jobs/${detailJob.id}/whatsapp-ready-preview`);
+      setWaPreviewPhone(res.data.clienteTelefono || detailJob.clienteTelefono || '');
+      setWaPreviewMsg(res.data.mensaje || '');
+      setWaPreviewTotals({
+        usd: Number(res.data.totalUsd) || totalsBreakdown.totalUsd,
+        bob: Number(res.data.totalBob) || totalsBreakdown.totalBob,
+        rate: Number(res.data.rateBcb) || totalsBreakdown.rate,
+      });
+      setWaPreviewOpen(true);
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'No se pudo preparar la vista previa del mensaje.');
+    } finally {
+      setWaPreviewLoading(false);
+    }
+  };
+
+  const handleConfirmSendWhatsAppPayment = async () => {
+    setWaPreviewSending(true);
+    try {
+      const res = await api.post(`/workshops/me/jobs/${detailJob.id}/whatsapp-ready`, {
+        mensaje: waPreviewMsg,
+        clienteTelefono: waPreviewPhone,
+      });
+      setWaPreviewOpen(false);
+      const link = res.data?.waMeUrl || res.data?.whatsappUrl;
       if (link) window.open(link, '_blank');
     } catch (err: any) {
       alert(err.response?.data?.message || 'No se pudo enviar la notificación.');
     } finally {
-      setSendingReadyWhatsApp(false);
+      setWaPreviewSending(false);
     }
   };
 
@@ -414,92 +464,47 @@ export default function JobDetailModal({
     }
   };
 
-  const handleCreateMaterialRequest = async () => {
-    if (!matReqItemId) {
-      alert('Seleccione un ítem del inventario del taller.');
-      return;
-    }
-    setSavingMatReq(true);
-    try {
-      await api.post(`/workshops/me/jobs/${detailJob.id}/materials`, {
-        inventoryItemId: matReqItemId,
-        cantidad: parseInt(matReqQty, 10) || 1,
-        justificacion: matReqNotas.trim() || undefined,
-      });
-      setIsMaterialReqOpen(false);
-      setMatReqItemId('');
-      setMatReqQty('1');
-      setMatReqNotas('');
-      await fetchMaterialRequests(detailJob.id);
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'No se pudo solicitar el material.');
-    } finally {
-      setSavingMatReq(false);
-    }
-  };
-
-  const handleApproveMaterialRequest = async (reqId: string, aprobado: boolean) => {
-    const motivo = !aprobado
-      ? prompt('Motivo de rechazo:') || 'Rechazado por jefe mecánico'
-      : undefined;
-    try {
-      await api.patch(`/workshops/me/materials/${reqId}/approve`, {
-        accion: aprobado ? 'APROBAR' : 'RECHAZAR',
-        motivo,
-      });
-      await fetchMaterialRequests(detailJob.id);
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Error al actualizar solicitud.');
-    }
-  };
-
-  const handleDeliverMaterialRequest = async (reqId: string, cantidad: number) => {
-    try {
-      await api.patch(`/workshops/me/materials/${reqId}/deliver`, {
-        cantidadEntregada: cantidad,
-      });
-      await fetchMaterialRequests(detailJob.id);
-      const r = await api.get('/workshops/me/inventory');
-      setInventoryItems(r.data || []);
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Error al registrar la entrega de almacén.');
-    }
-  };
-
-  const handleLoadSuggestedMaterials = async (serviceId: string) => {
-    try {
-      await api.post(`/workshops/me/jobs/${detailJob.id}/services/${serviceId}/load-materials`);
-      setIsLoadSuggestedOpen(false);
-      await fetchMaterialRequests(detailJob.id);
-      const res = await api.get(`/workshops/me/jobs/${detailJob.id}`);
-      syncDetailStates(res.data);
-      onJobUpdated(detailJob.id, res.data);
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Error al cargar materiales sugeridos.');
-    }
-  };
-
   const handleAddPartNeed = async (item: any) => {
     if (!item) return;
     try {
       const res = await api.post(`/workshops/me/jobs/${detailJob.id}/parts-needed`, {
         nombre: item.nombre,
-        cantidad: parseInt(newPartQty, 10) || 1,
+        cantidad: Math.max(1, parseInt(newPartQty, 10) || 1),
         esInsumo: item.categoria === 'INSUMO',
         inventoryItemId: item.id,
       });
-      setPartNeeds((prev) => [...prev, res.data]);
+      const updated = [...partNeeds, res.data];
+      setPartNeeds(updated);
       setNewPartQty('1');
-      await fetchMaterialRequests(detailJob.id);
+      onJobUpdated(detailJob.id, { partNeeds: updated });
     } catch (err: any) {
       alert(err.response?.data?.message || 'No se pudo agregar.');
+    }
+  };
+
+  const handleUsePartNeed = async (pn: PartNeed) => {
+    if (!pn.inventoryItemId || pn.yaUsado) return;
+    setUsingPartId(pn.id);
+    try {
+      const res = await api.patch(`/workshops/me/jobs/${detailJob.id}/parts-needed/${pn.id}/use`);
+      const updated = partNeeds.map((p) => (p.id === pn.id ? { ...p, ...res.data } : p));
+      setPartNeeds(updated);
+      onJobUpdated(detailJob.id, { partNeeds: updated });
+      const invRes = await api.get('/workshops/me/inventory');
+      setInventoryItems(invRes.data || []);
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'No se pudo descontar del inventario.');
+    } finally {
+      setUsingPartId(null);
     }
   };
 
   const handleRemovePartNeed = async (pnId: string) => {
     try {
       await api.delete(`/workshops/me/jobs/${detailJob.id}/parts-needed/${pnId}`);
-      setPartNeeds((prev) => prev.filter((p) => p.id !== pnId));
+      const updated = partNeeds.filter((p) => p.id !== pnId);
+      setPartNeeds(updated);
+      onJobUpdated(detailJob.id, { partNeeds: updated });
     } catch (err: any) {
       alert(err.response?.data?.message || 'No se pudo quitar.');
     }
@@ -508,12 +513,13 @@ export default function JobDetailModal({
   const handleImageUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
     field: 'imagenes' | 'imagenesTerminado' | 'imagenesIngreso' | 'diagnosticoImagenes',
+    maxPhotos = 3,
   ) => {
     if (!e.target.files) return;
     const current = (detailJob[field] as string[]) || [];
-    const remaining = Math.max(0, 5 - current.length);
+    const remaining = Math.max(0, maxPhotos - current.length);
     if (remaining === 0) {
-      alert('Máximo 5 fotos por vehículo en esta etapa.');
+      alert(`Máximo ${maxPhotos} fotos en esta sección.`);
       return;
     }
     const selected = Array.from(e.target.files);
@@ -529,15 +535,16 @@ export default function JobDetailModal({
         });
         urls.push(res.data.url);
       }
-      const updated = [...current, ...urls].slice(0, 5);
+      const updated = [...current, ...urls].slice(0, maxPhotos);
       await api.put(`/workshops/me/jobs/${detailJob.id}`, { [field]: updated });
       applyJobPatch({ [field]: updated } as Partial<WorkshopJob>);
       if (selected.length > files.length) {
-        alert(`Solo se guardaron ${files.length} foto(s): el máximo es 5 por vehículo.`);
+        alert(`Solo se guardaron ${files.length} foto(s): el máximo es ${maxPhotos}.`);
       }
     } catch (err: any) {
       alert(err.response?.data?.message || 'No se pudieron subir las imágenes.');
     } finally {
+      e.target.value = '';
       setUploading(false);
     }
   };
@@ -561,6 +568,7 @@ export default function JobDetailModal({
     } catch (err: any) {
       alert(err.response?.data?.message || 'No se pudo subir la foto.');
     } finally {
+      e.target.value = '';
       setUploading(false);
     }
   };
@@ -693,12 +701,6 @@ export default function JobDetailModal({
       ];
       setServiciosRealizados(next);
       await persistServicios(next);
-      if (svc.materialesSugeridos && svc.materialesSugeridos.length > 0) {
-        await api.post(`/workshops/me/jobs/${detailJob.id}/services/${svc.id}/load-materials`);
-        await fetchMaterialRequests(detailJob.id);
-        const res = await api.get(`/workshops/me/jobs/${detailJob.id}`);
-        setPartNeeds(res.data.partNeeds || []);
-      }
     } catch (err: any) {
       alert(err.response?.data?.message || 'No se pudo agregar el servicio del catálogo.');
     } finally {
@@ -859,10 +861,11 @@ export default function JobDetailModal({
     }
   };
 
-  const handleAddCustomPartNeed = async () => {
+  const handleAddCustomPartNeed = async (withPrice = true) => {
     if (!customPartName.trim()) return;
     const qty = Math.max(1, parseInt(customPartQty, 10) || 1);
-    const price = customPartPrice.trim() !== '' ? parseFloat(customPartPrice) : undefined;
+    const price =
+      withPrice && customPartPrice.trim() !== '' ? parseFloat(customPartPrice) : undefined;
     if (price !== undefined && (isNaN(price) || price < 0)) {
       alert('Ingresa un precio unitario válido.');
       return;
@@ -965,24 +968,24 @@ export default function JobDetailModal({
     <div className="mb-4">
       <div className="flex items-center justify-between gap-2 mb-2">
         <h5 className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
-          <Wrench className="w-3.5 h-3.5 text-brand-400" /> Trabajos realizados
+          <Wrench className="w-3.5 h-3.5 text-brand-400" /> Servicios / Trabajos realizados
         </h5>
         {editable && (
           <button
+            type="button"
             onClick={addServicioRealizado}
             className="px-2.5 py-1 bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold rounded-lg flex items-center gap-1"
           >
-            <Plus className="w-3 h-3" /> Agregar trabajo
+            <Plus className="w-3 h-3" /> Agregar servicio
           </button>
         )}
       </div>
       {serviciosRealizados.length === 0 ? (
-        <p className="text-[11px] text-zinc-500">
-          Agrega cada trabajo realizado con su precio; saldrán detallados en el informe económico y
-          PDF.
+        <p className="text-[11px] text-zinc-500 mb-2">
+          Agrega cada servicio con su precio, o define un precio único debajo.
         </p>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-2 mb-2">
           {serviciosRealizados.map((s) => (
             <div
               key={s.id}
@@ -994,7 +997,7 @@ export default function JobDetailModal({
                 onChange={(e) => updateServicioRealizado(s.id, { nombre: e.target.value })}
                 onBlur={() => saveServicioRealizado(s.id)}
                 disabled={!editable}
-                placeholder="Nombre del trabajo (ej: Cambio de frenos)"
+                placeholder="Nombre del servicio"
                 className="flex-1 min-w-0 px-3 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs focus:border-brand-500 disabled:opacity-70"
               />
               <div className="flex items-center gap-1 shrink-0">
@@ -1015,6 +1018,7 @@ export default function JobDetailModal({
               </div>
               {editable && (
                 <button
+                  type="button"
                   onClick={() => removeServicioRealizado(s.id)}
                   className="p-1 text-zinc-500 hover:text-red-400 transition-colors shrink-0"
                   title="Quitar"
@@ -1027,8 +1031,8 @@ export default function JobDetailModal({
         </div>
       )}
       {serviciosRealizados.length === 0 && (
-        <div className="mt-2 flex gap-2 items-end">
-          <div className="space-y-1.5">
+        <div className="flex gap-2 items-end">
+          <div className="space-y-1">
             <label className="text-[10px] text-zinc-500 font-bold uppercase">
               Precio único del servicio ($)
             </label>
@@ -1049,7 +1053,7 @@ export default function JobDetailModal({
     </div>
   );
 
-  const renderPartesTabla = (editable: boolean, allowFullEdit = false) =>
+  const renderPartesTabla = (editable: boolean, allowFullEdit = false, showStockBadges = false) =>
     partNeeds.length > 0 ? (
       <div className="overflow-x-auto mb-3">
         <table className="w-full text-sm">
@@ -1057,9 +1061,10 @@ export default function JobDetailModal({
             <tr className="text-left text-[10px] uppercase tracking-wider text-zinc-500 border-b border-zinc-800">
               <th className="py-2 pr-3 font-bold">Pieza / Insumo</th>
               <th className="py-2 pr-3 font-bold">Cant.</th>
+              {showStockBadges && <th className="py-2 pr-3 font-bold">Existencia</th>}
               <th className="py-2 pr-3 font-bold text-right">Precio U. ($)</th>
               <th className="py-2 pr-3 font-bold text-right">Total ($)</th>
-              {allowFullEdit && <th className="py-2 font-bold text-right">Acción</th>}
+              {(allowFullEdit || showStockBadges) && <th className="py-2 font-bold text-right">Acción</th>}
             </tr>
           </thead>
           <tbody>
@@ -1067,10 +1072,14 @@ export default function JobDetailModal({
               const edit = partEdits[pn.id] || {};
               const curQty =
                 edit.cantidad !== undefined ? parseInt(edit.cantidad, 10) || pn.cantidad : pn.cantidad;
+              const fallbackInvPrice = pn.inventoryItem?.precioUnitario ?? 0;
               const curPrice =
                 edit.precioUnitario !== undefined
                   ? parseFloat(edit.precioUnitario) || 0
-                  : Number(pn.precioUnitario) || 0;
+                  : Number(pn.precioUnitario ?? fallbackInvPrice) || 0;
+              const invStock = pn.inventoryItem?.stock ?? null;
+              const hasEnoughStock = !!pn.inventoryItemId && invStock !== null && invStock >= pn.cantidad;
+
               return (
                 <tr key={pn.id} className="border-b border-zinc-800/60">
                   <td className="py-2 pr-3 text-zinc-200">
@@ -1113,6 +1122,23 @@ export default function JobDetailModal({
                       pn.cantidad
                     )}
                   </td>
+                  {showStockBadges && (
+                    <td className="py-2 pr-3">
+                      {pn.yaUsado ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+                          <Check className="w-2.5 h-2.5" /> Descontado
+                        </span>
+                      ) : hasEnoughStock ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+                          En stock ({invStock})
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                          {pn.inventoryItemId ? `Stock insuf. (${invStock})` : 'Sin existencia · Cotizar'}
+                        </span>
+                      )}
+                    </td>
+                  )}
                   <td className="py-2 pr-3 text-right">
                     {editable ? (
                       <input
@@ -1124,32 +1150,49 @@ export default function JobDetailModal({
                             ? edit.precioUnitario
                             : pn.precioUnitario != null
                               ? String(pn.precioUnitario)
-                              : ''
+                              : pn.inventoryItem?.precioUnitario != null
+                                ? String(pn.inventoryItem.precioUnitario)
+                                : ''
                         }
                         onChange={(e) => setPartFieldEdit(pn.id, 'precioUnitario', e.target.value)}
                         onBlur={() => handlePartFieldBlur(pn, 'precioUnitario')}
-                        placeholder="—"
+                        placeholder="0.00"
                         className="w-24 px-2 py-1 bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-100 text-xs font-mono text-right focus:border-brand-500"
                       />
                     ) : (
                       <span className="font-mono text-zinc-300">
-                        {pn.precioUnitario != null ? `$${Number(pn.precioUnitario).toFixed(2)}` : '—'}
+                        {curPrice > 0 ? `$${curPrice.toFixed(2)}` : '—'}
                       </span>
                     )}
                   </td>
-                  <td className="py-2 pr-3 text-right font-mono text-zinc-400">
+                  <td className="py-2 pr-3 text-right font-mono text-zinc-300">
                     ${(curPrice * curQty).toFixed(2)}
                   </td>
-                  {allowFullEdit && (
+                  {(allowFullEdit || showStockBadges) && (
                     <td className="py-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleRemovePartNeed(pn.id)}
-                        className="p-1 text-zinc-500 hover:text-red-400 transition-colors"
-                        title="Quitar pieza/insumo"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        {showStockBadges && !pn.yaUsado && hasEnoughStock && (
+                          <button
+                            type="button"
+                            onClick={() => handleUsePartNeed(pn)}
+                            disabled={usingPartId === pn.id}
+                            className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold rounded-lg disabled:opacity-50"
+                            title="Reservar y descontar del inventario"
+                          >
+                            {usingPartId === pn.id ? '...' : 'Usar stock'}
+                          </button>
+                        )}
+                        {allowFullEdit && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePartNeed(pn.id)}
+                            className="p-1 text-zinc-500 hover:text-red-400 transition-colors"
+                            title="Quitar pieza/insumo"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   )}
                 </tr>
@@ -1171,13 +1214,13 @@ export default function JobDetailModal({
         </span>
       </div>
       <div className="flex flex-wrap justify-between items-center gap-2 text-xs">
-        <span className="text-zinc-400">Mano de obra (precio fijo):</span>
+        <span className="text-zinc-400">Mano de obra:</span>
         <span className="font-mono text-zinc-200 font-semibold">
           ${totalsBreakdown.baseMO.toFixed(2)}
         </span>
       </div>
       <div className="flex flex-wrap justify-between items-center gap-2 text-xs">
-        <span className="text-zinc-400">Insumos / Repuestos:</span>
+        <span className="text-zinc-400">Repuestos / Insumos:</span>
         <span className="font-mono text-zinc-200 font-semibold">
           ${totalsBreakdown.baseRep.toFixed(2)}
         </span>
@@ -1215,7 +1258,7 @@ export default function JobDetailModal({
         </div>
         <div className="text-right">
           <p className="text-[10px] text-zinc-500 font-bold uppercase">
-            Equivalente en Bolivianos (T.C. {totalsBreakdown.rate.toFixed(2)} Bs/USD)
+            Equivalente en Bolivianos (T.C. BCB {totalsBreakdown.rate.toFixed(2)} Bs/USD)
           </p>
           <p className="text-xl font-extrabold text-emerald-400">
             Bs. {totalsBreakdown.totalBob.toFixed(2)}
@@ -1228,7 +1271,7 @@ export default function JobDetailModal({
   const renderHorasEditables = () => (
     <div className="mb-4">
       <h5 className="text-xs font-bold text-zinc-300 flex items-center gap-1.5 mb-2">
-        <Timer className="w-3.5 h-3.5 text-orange-400" /> Horas de mecánico (referencia)
+        <Timer className="w-3.5 h-3.5 text-orange-400" /> Horas de mecánico (referencia interna)
       </h5>
       {(detailJob.mecanicosAsignados || []).length === 0 ? (
         <p className="text-[11px] text-zinc-500">Sin mecánicos asignados.</p>
@@ -1253,7 +1296,7 @@ export default function JobDetailModal({
                   <p className="text-xs text-zinc-200 font-semibold truncate">{w.nombre}</p>
                   <p className="text-[10px] text-zinc-500">
                     {w.inicio
-                      ? `Inicio: ${new Date(w.inicio).toLocaleString('es-VE', {
+                      ? `Inicio: ${new Date(w.inicio).toLocaleString('es-BO', {
                           day: '2-digit',
                           month: 'short',
                           hour: '2-digit',
@@ -1261,7 +1304,7 @@ export default function JobDetailModal({
                         })}`
                       : 'Sin iniciar'}
                     {w.fin
-                      ? ` · Fin: ${new Date(w.fin).toLocaleString('es-VE', {
+                      ? ` · Fin: ${new Date(w.fin).toLocaleString('es-BO', {
                           day: '2-digit',
                           month: 'short',
                           hour: '2-digit',
@@ -1278,10 +1321,6 @@ export default function JobDetailModal({
           })}
         </div>
       )}
-      <p className="text-[10px] text-zinc-600 mt-1.5">
-        Solo se registra cuándo comenzó y terminó cada mecánico. Estas horas NO se suman al costo ni
-        se muestran al cliente.
-      </p>
 
       <div className="mt-3 p-3 bg-zinc-900 border border-zinc-800 rounded-xl space-y-1.5">
         <label className="text-[10px] text-zinc-500 font-bold uppercase flex items-center gap-1">
@@ -1296,11 +1335,11 @@ export default function JobDetailModal({
             onChange={(e) => setPrecioManoObraInput(e.target.value)}
             onBlur={savePrecioManoObra}
             placeholder="0.00"
-            disabled={isMechanic}
+            disabled={!canEditAccounting && detailJob.estado === 'TERMINADO'}
             className="w-32 px-3 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs font-mono focus:border-brand-500 disabled:opacity-60"
           />
           <span className="text-[10px] text-zinc-500">
-            Precio fijo que aparecerá en el PDF del cliente (no se calcula por horas).
+            Monto editable en USD (se convierte automáticamente a Bs. según BCB).
           </span>
         </div>
       </div>
@@ -1335,20 +1374,21 @@ export default function JobDetailModal({
               />
             </div>
             <button
+              type="button"
               onClick={saveRegistroInternoHoras}
               className="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg flex items-center gap-1"
             >
               <Save className="w-3.5 h-3.5" /> Guardar
             </button>
           </div>
-          <p className="text-[10px] text-zinc-600">
-            Horas y fecha de pago son solo para control interno del taller; nunca se muestran en el
-            PDF del cliente.
-          </p>
         </div>
       )}
     </div>
   );
+
+  const asignados = detailJob.mecanicosAsignados || [];
+  const canMechanicAdvanceHere =
+    isMechanic && (detailJob.estado === 'CHECK_INICIAL' || detailJob.estado === 'TRABAJANDO');
 
   return (
     <>
@@ -1382,19 +1422,9 @@ export default function JobDetailModal({
                       </span>
                     );
                   })()}
-                  {detailJob.autorizacionEstado === 'APROBADO' && (
+                  {(detailJob.cotizacionConfirmada || detailJob.autorizacionEstado === 'APROBADO') && (
                     <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-bold uppercase tracking-wider bg-emerald-500/10 border-emerald-500/30 text-emerald-400">
-                      <ShieldCheck className="w-4 h-4" /> Diagnóstico Aprobado por Cliente
-                    </span>
-                  )}
-                  {detailJob.autorizacionEstado === 'PENDIENTE_APROBACION' && (
-                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-bold uppercase tracking-wider bg-amber-500/10 border-amber-500/30 text-amber-400">
-                      <Clock className="w-4 h-4 animate-pulse" /> Esperando Aprobación WhatsApp
-                    </span>
-                  )}
-                  {detailJob.autorizacionEstado === 'RECHAZADO' && (
-                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-bold uppercase tracking-wider bg-red-500/10 border-red-500/30 text-red-400">
-                      <X className="w-4 h-4" /> Diagnóstico Rechazado
+                      <ShieldCheck className="w-4 h-4" /> Cotización Confirmada
                     </span>
                   )}
                   {!isMechanic && (
@@ -1402,7 +1432,7 @@ export default function JobDetailModal({
                       onClick={() => onOpenReport(detailJob.id)}
                       className="inline-flex items-center gap-1 px-3 py-1.5 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-lg transition-colors"
                     >
-                      <Download className="w-3.5 h-3.5" /> PDF Completo
+                      <Download className="w-3.5 h-3.5" /> PDF Bento
                     </button>
                   )}
                 </div>
@@ -1411,7 +1441,7 @@ export default function JobDetailModal({
                 </h3>
                 <div className="flex flex-wrap gap-3 mt-2 text-sm text-zinc-400">
                   {detailJob.placa && (
-                    <span className="font-mono bg-zinc-950 px-2 py-0.5 rounded border border-zinc-800">
+                    <span className="font-mono bg-zinc-950 px-2 py-0.5 rounded border border-zinc-800 text-amber-300 font-bold">
                       Placa: {detailJob.placa}
                     </span>
                   )}
@@ -1429,7 +1459,7 @@ export default function JobDetailModal({
                 </div>
               </div>
 
-              {/* Stepper */}
+              {/* Stepper de 6 Etapas */}
               <div className="flex items-center gap-1 mb-6 overflow-x-auto pb-1">
                 {STATUS_FLOW.map((s, i) => {
                   const meta = STATUS_META[s];
@@ -1461,7 +1491,7 @@ export default function JobDetailModal({
                 })}
               </div>
 
-              {/* Info Cliente */}
+              {/* Info Cliente y Problema Reportado */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
                 <div className="p-4 bg-zinc-950 border border-zinc-800 rounded-2xl">
                   <div className="flex items-center gap-2 mb-1.5">
@@ -1471,7 +1501,7 @@ export default function JobDetailModal({
                     </span>
                   </div>
                   <p className="text-sm font-semibold text-zinc-200">{detailJob.clienteNombre}</p>
-                  {detailJob.clienteTelefono && (
+                  {!isMechanic && detailJob.clienteTelefono && (
                     <p className="text-xs text-zinc-400 mt-1 flex items-center gap-1">
                       <Phone className="w-3 h-3 text-brand-400" /> {detailJob.clienteTelefono}
                     </p>
@@ -1481,92 +1511,16 @@ export default function JobDetailModal({
                   <div className="flex items-center gap-2 mb-1.5">
                     <AlertTriangle className="w-4 h-4 text-amber-500" />
                     <span className="text-[10px] text-zinc-500 font-bold uppercase tracking-wider">
-                      Problema Reportado
+                      Lo que reportó el cliente (Inicial)
                     </span>
                   </div>
-                  <p className="text-xs text-zinc-300 line-clamp-3">{detailJob.problema}</p>
+                  <p className="text-xs text-zinc-300">{detailJob.problema}</p>
                 </div>
               </div>
 
-              {/* Banner autorización */}
-              {detailJob.autorizacionEstado && (
-                <div
-                  className={`p-4 rounded-2xl border mb-6 ${
-                    detailJob.autorizacionEstado === 'APROBADO'
-                      ? 'bg-emerald-950/20 border-emerald-500/30'
-                      : detailJob.autorizacionEstado === 'RECHAZADO'
-                        ? 'bg-red-950/20 border-red-500/30'
-                        : 'bg-amber-950/20 border-amber-500/30'
-                  }`}
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        {detailJob.autorizacionEstado === 'APROBADO' ? (
-                          <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                        ) : detailJob.autorizacionEstado === 'RECHAZADO' ? (
-                          <AlertCircle className="w-5 h-5 text-red-400" />
-                        ) : (
-                          <Clock className="w-5 h-5 text-amber-400 animate-pulse" />
-                        )}
-                        <h4 className="text-sm font-bold text-zinc-100">
-                          {detailJob.autorizacionEstado === 'APROBADO' &&
-                            'Presupuesto y diagnóstico APROBADOS por el cliente'}
-                          {detailJob.autorizacionEstado === 'RECHAZADO' &&
-                            'Presupuesto y diagnóstico RECHAZADOS por el cliente'}
-                          {detailJob.autorizacionEstado === 'PENDIENTE_APROBACION' &&
-                            'Presupuesto solicitado · Esperando aprobación del cliente en su app'}
-                        </h4>
-                      </div>
-                      {detailJob.autorizacionDecididoEn && (
-                        <p className="text-[11px] text-zinc-400 mt-1">
-                          Decidido el: {new Date(detailJob.autorizacionDecididoEn).toLocaleString('es-VE')}
-                        </p>
-                      )}
-                      {detailJob.autorizacionRechazoMotivo && (
-                        <p className="text-xs text-red-300 mt-1">
-                          Motivo de rechazo:{' '}
-                          <span className="font-semibold">{detailJob.autorizacionRechazoMotivo}</span>
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {detailJob.autorizacionToken && (
-                        <a
-                          href={`/aprobacion/${detailJob.autorizacionToken}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-xl flex items-center gap-1.5"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" /> Ver portal cliente
-                        </a>
-                      )}
-                      <button
-                        onClick={handleSendWhatsAppApproval}
-                        disabled={sendingWhatsApp}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
-                      >
-                        <Send className="w-3.5 h-3.5" />{' '}
-                        {sendingWhatsApp ? 'Enviando...' : 'Reenviar WhatsApp'}
-                      </button>
-                    </div>
-                  </div>
-                  {detailJob.autorizacionFirma && (
-                    <div className="mt-3 pt-3 border-t border-zinc-800 flex items-center gap-3">
-                      <span className="text-[10px] text-zinc-500 font-bold uppercase">
-                        Firma del cliente:
-                      </span>
-                      <img
-                        src={detailJob.autorizacionFirma}
-                        alt="Firma cliente"
-                        className="h-10 bg-white rounded px-2 py-0.5 border border-zinc-700"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* ETAPA 1: INGRESANDO */}
+              {/* ═══════════════════════════════════════════════════ */}
+              {/* ETAPA 1: INICIAL (INGRESANDO)                       */}
+              {/* ═══════════════════════════════════════════════════ */}
               {detailJob.estado === 'INGRESANDO' && (
                 <div className="p-4 bg-zinc-950 border border-blue-500/20 rounded-2xl mb-6 space-y-5">
                   <div className="flex items-center gap-2">
@@ -1574,23 +1528,46 @@ export default function JobDetailModal({
                       1
                     </span>
                     <h4 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
-                      <Camera className="w-4 h-4 text-blue-400" /> Ingreso del Vehículo
+                      <Camera className="w-4 h-4 text-blue-400" /> Inicial — Recepción y Derivación a Mecánico
                     </h4>
                   </div>
 
+                  {/* Kilometraje */}
+                  <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl flex flex-wrap items-end gap-3">
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold text-zinc-300 block">
+                        Kilometraje al ingresar <span className="text-red-400">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={kmInput}
+                        onChange={(e) => setKmInput(e.target.value)}
+                        placeholder="125000"
+                        className="w-44 px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSaveKm}
+                      disabled={savingKm || !kmInput.trim()}
+                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl disabled:opacity-50"
+                    >
+                      {savingKm ? 'Guardando...' : 'Guardar Km'}
+                    </button>
+                    {kmError && <span className="text-xs text-red-400">{kmError}</span>}
+                  </div>
+
+                  {/* Combustible */}
                   <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl space-y-2">
                     <div className="flex items-center justify-between">
                       <label className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
-                        <Fuel className="w-4 h-4 text-amber-400" /> Nivel de Combustible al Recibir
+                        <Fuel className="w-4 h-4 text-amber-400" /> Nivel de Combustible al dejarlo{' '}
+                        <span className="text-red-400">*</span>
                       </label>
                       {detailJob.combustibleRegistradoPor && (
                         <span className="text-[10px] text-zinc-500">
-                          Registrado por{' '}
-                          <span className="text-zinc-300 font-semibold">
-                            {detailJob.combustibleRegistradoPor}
-                          </span>
-                          {detailJob.combustibleRegistradoEn &&
-                            ` el ${new Date(detailJob.combustibleRegistradoEn).toLocaleDateString('es-VE')}`}
+                          Por {detailJob.combustibleRegistradoPor}
                         </span>
                       )}
                     </div>
@@ -1602,12 +1579,11 @@ export default function JobDetailModal({
                             key={fl.key}
                             type="button"
                             onClick={() => handleSelectFuelLevel(fl.key)}
-                            disabled={isMechanic}
-                            className={`py-2 px-1 text-center rounded-xl border text-xs font-bold transition-all ${
+                            className={`py-2.5 px-1 text-center rounded-xl border text-xs font-bold transition-all ${
                               isSelected
                                 ? `${fl.color} ring-2 ring-amber-400/50 shadow-lg`
                                 : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                            } disabled:opacity-70`}
+                            }`}
                           >
                             {fl.label}
                           </button>
@@ -1616,11 +1592,11 @@ export default function JobDetailModal({
                     </div>
                   </div>
 
+                  {/* Foto del Panel / Tablero */}
                   <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl space-y-2">
                     <div className="flex items-center justify-between">
                       <label className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
-                        <Camera className="w-4 h-4 text-blue-400" /> Foto del Tablero (Combustible y
-                        Odómetro)
+                        <Camera className="w-4 h-4 text-blue-400" /> Foto del Panel / Tablero
                       </label>
                       {detailJob.fotoTablero && (
                         <button
@@ -1636,23 +1612,30 @@ export default function JobDetailModal({
                       <div className="flex items-center gap-4">
                         <img
                           src={detailJob.fotoTablero}
-                          alt="Tablero del vehículo"
-                          className="w-32 h-24 object-cover rounded-xl border border-zinc-700"
+                          alt="Panel del vehículo"
+                          className="w-36 h-24 object-cover rounded-xl border border-zinc-700"
                         />
-                        <div className="text-xs text-zinc-400 space-y-1">
-                          <p className="text-emerald-400 font-semibold flex items-center gap-1">
-                            <Check className="w-3.5 h-3.5" /> Foto del tablero guardada
-                          </p>
-                          <p className="text-[11px] text-zinc-500">
-                            Esta foto respalda el kilometraje y nivel de combustible registrado.
-                          </p>
-                        </div>
+                        <p className="text-xs text-emerald-400 font-semibold flex items-center gap-1">
+                          <Check className="w-3.5 h-3.5" /> Foto del panel guardada
+                        </p>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-3">
-                        <label className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold rounded-xl cursor-pointer flex items-center gap-2 border border-zinc-700">
-                          <Camera className="w-4 h-4 text-blue-400" />
-                          <span>Subir foto del tablero</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl cursor-pointer flex items-center gap-2">
+                          <Camera className="w-4 h-4" />
+                          <span>Tomar foto del panel</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            className="hidden"
+                            onChange={(e) => handleSingleImageUpload(e, 'fotoTablero')}
+                            disabled={uploading}
+                          />
+                        </label>
+                        <label className="px-4 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold rounded-xl cursor-pointer flex items-center gap-2 border border-zinc-700">
+                          <ImageIcon className="w-4 h-4 text-blue-400" />
+                          <span>Subir de galería</span>
                           <input
                             type="file"
                             accept="image/*"
@@ -1661,72 +1644,703 @@ export default function JobDetailModal({
                             disabled={uploading}
                           />
                         </label>
-                        <span className="text-[11px] text-zinc-500">
-                          Fotografía clara del velocímetro y aguja de combustible.
-                        </span>
                       </div>
                     )}
                   </div>
 
-                  <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl space-y-2">
+                  {/* Derivación al Mecánico (Jefe Mecánico / Admin) */}
+                  <div className="p-3 bg-zinc-900 border border-blue-500/20 rounded-xl space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
-                        <Wrench className="w-4 h-4 text-brand-400" /> Diagnóstico Mecánico
+                      <label className="text-xs font-bold text-zinc-200 flex items-center gap-1.5">
+                        <Wrench className="w-4 h-4 text-brand-400" /> Derivar a Mecánico (Jefe Mecánico){' '}
+                        <span className="text-red-400">*</span>
                       </label>
-                      <div className="flex items-center gap-2">
-                        <VoiceDictationButton
-                          onTranscript={(text) => {
-                            const next = (diagnosticoInput ? diagnosticoInput + ' ' : '') + text;
-                            setDiagnosticoInput(next);
-                            saveDiagnostico(next);
-                          }}
-                          disabled={isMechanic}
-                          title="Dictar diagnóstico mecánico por voz"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => saveDiagnostico()}
-                          disabled={savingDiagnostico}
-                          className="px-2.5 py-1 bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold rounded-lg flex items-center gap-1"
-                        >
-                          <Save className="w-3 h-3" /> Guardar
-                        </button>
+                      {asignados.length === 0 && (
+                        <span className="text-[11px] text-amber-400 font-semibold">
+                          Escoge un mecánico para pasarlo a Check
+                        </span>
+                      )}
+                    </div>
+                    {asignados.length > 0 && (
+                      <div className="space-y-2">
+                        {asignados.map((w) => (
+                          <div
+                            key={w.key}
+                            className="flex items-center justify-between p-2.5 bg-zinc-950 border border-zinc-800 rounded-xl"
+                          >
+                            <div className="flex items-center gap-2">
+                              <User className="w-4 h-4 text-brand-400" />
+                              <span className="text-xs font-bold text-zinc-100">{w.nombre}</span>
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-brand-500/10 text-brand-400 border border-brand-500/20">
+                                Asignado
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveMecanico(w)}
+                              className="p-1 text-zinc-500 hover:text-red-400"
+                              title="Quitar"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
                       </div>
+                    )}
+                    <div className="flex gap-2 items-end">
+                      <select
+                        value={assignUserId}
+                        onChange={(e) => setAssignUserId(e.target.value)}
+                        className="flex-1 px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-xs focus:outline-none focus:border-blue-500"
+                      >
+                        <option value="">Seleccionar mecánico...</option>
+                        {teamUsers.map((u: any) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name} ({u.role})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleAsignarMecanico}
+                        disabled={!assignUserId || savingDetail}
+                        className="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-xl shrink-0 disabled:opacity-40 flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Asignar
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ═══════════════════════════════════════════════════ */}
+              {/* ETAPA 2: CHECK INICIAL (MECÁNICO)                   */}
+              {/* ═══════════════════════════════════════════════════ */}
+              {detailJob.estado === 'CHECK_INICIAL' && (
+                <div className="p-4 bg-zinc-950 border border-amber-500/20 rounded-2xl mb-6 space-y-5">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-500/10 border border-amber-500/30 text-[11px] font-extrabold text-amber-400">
+                      2
+                    </span>
+                    <h4 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
+                      <ClipboardList className="w-4 h-4 text-amber-400" /> Check Inicial — Diagnóstico y Pedido de Repuestos
+                    </h4>
+                  </div>
+
+                  {detailJob.fotoTablero && (
+                    <div className="flex items-center gap-3 p-3 bg-zinc-900 border border-zinc-800 rounded-xl">
+                      <img
+                        src={detailJob.fotoTablero}
+                        alt="Panel"
+                        className="w-20 h-14 object-cover rounded-lg border border-zinc-700"
+                      />
+                      <div className="text-xs text-zinc-400">
+                        <p className="font-semibold text-zinc-200">Panel registrado al ingresar</p>
+                        <p>Km: {detailJob.kilometraje?.toLocaleString() || '—'} · Combustible: {detailJob.nivelCombustible || '—'}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Descripción del problema por el mecánico (con micrófono grande) */}
+                  <div className="p-4 bg-zinc-900 border border-zinc-800 rounded-2xl space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-sm font-bold text-zinc-200 flex items-center gap-1.5">
+                        <Wrench className="w-4 h-4 text-amber-400" /> Descripción del problema (Check Inicial)
+                      </label>
+                      <VoiceDictationButton
+                        size="lg"
+                        label="Dictar por voz"
+                        onTranscript={(text) => {
+                          const next = (diagnosticoInput ? diagnosticoInput + ' ' : '') + text;
+                          setDiagnosticoInput(next);
+                          saveDiagnostico(next);
+                        }}
+                        title="Dictar check inicial por voz"
+                      />
                     </div>
                     <textarea
                       value={diagnosticoInput}
                       onChange={(e) => setDiagnosticoInput(e.target.value)}
                       onBlur={() => saveDiagnostico()}
                       rows={3}
-                      placeholder="Describa el diagnóstico técnico, fallas identificadas y componentes que requieren reemplazo..."
-                      className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-xs focus:outline-none focus:border-brand-500 resize-none"
+                      placeholder="Describe qué falla encontraste al revisar según lo que dijo el cliente..."
+                      className="w-full px-3 py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-sm focus:outline-none focus:border-amber-500 resize-none"
                     />
-                    <div className="space-y-1 pt-1">
-                      <label className="text-[10px] text-zinc-500 font-bold uppercase flex items-center gap-1">
-                        <ImageIcon className="w-3 h-3" /> Fotos del diagnóstico y fallas (máx. 5)
-                      </label>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => saveDiagnostico()}
+                        disabled={savingDiagnostico}
+                        className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+                      >
+                        <Save className="w-3.5 h-3.5" /> {savingDiagnostico ? 'Guardando...' : 'Guardar descripción'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Pedido de piezas e insumos (Inventario + Repuesto que no existe) */}
+                  <div className="p-4 bg-zinc-900 border border-zinc-800 rounded-2xl space-y-4">
+                    <div>
+                      <h5 className="text-sm font-bold text-zinc-200 flex items-center gap-1.5">
+                        <Package className="w-4 h-4 text-amber-400" /> Pedido de Piezas e Insumos
+                      </h5>
+                      <p className="text-[11px] text-zinc-500 mt-0.5">
+                        Agrega insumos/repuestos del inventario o pide cualquier repuesto nuevo para que el Jefe Mecánico lo cotice.
+                      </p>
+                    </div>
+
+                    {/* Opción A: Del inventario (sin mostrar precios al mecánico) */}
+                    <div className="p-3 bg-zinc-950 border border-zinc-800 rounded-xl space-y-2">
+                      <p className="text-[10px] text-zinc-400 font-bold uppercase">
+                        1. Seleccionar del inventario del taller
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={partSearch}
+                          onChange={(e) => setPartSearch(e.target.value)}
+                          className="flex-1 min-w-[200px] px-3 py-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-100 text-xs"
+                        >
+                          <option value="">-- Seleccionar insumo o repuesto --</option>
+                          {inventoryItems.map((inv) => (
+                            <option key={inv.id} value={inv.id}>
+                              {inv.nombre} ({inv.categoria} · Stock: {inv.stock} {inv.unidad || ''})
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          min="1"
+                          value={newPartQty}
+                          onChange={(e) => setNewPartQty(e.target.value)}
+                          className="w-20 px-3 py-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-100 text-xs font-mono text-center"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const item = inventoryItems.find((i: any) => i.id === partSearch);
+                            if (item) {
+                              handleAddPartNeed(item);
+                              setPartSearch('');
+                            }
+                          }}
+                          disabled={!partSearch}
+                          className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 disabled:opacity-40"
+                        >
+                          <Plus className="w-4 h-4" /> Pedir del Inventario
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Opción B: Repuesto que no existe en inventario */}
+                    <div className="p-3 bg-zinc-950 border border-zinc-800 rounded-xl space-y-2">
+                      <p className="text-[10px] text-zinc-400 font-bold uppercase">
+                        2. Si no existe en inventario, pide cualquier repuesto aquí
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={customPartName}
+                          onChange={(e) => setCustomPartName(e.target.value)}
+                          placeholder="Ej: Bomba de agua, Pastillas delanteras..."
+                          className="flex-1 min-w-[200px] px-3 py-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-100 text-xs"
+                        />
+                        <input
+                          type="number"
+                          min="1"
+                          value={customPartQty}
+                          onChange={(e) => setCustomPartQty(e.target.value)}
+                          className="w-20 px-3 py-2.5 bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-100 text-xs font-mono text-center"
+                        />
+                        <label className="flex items-center gap-1.5 text-xs text-zinc-300 px-2">
+                          <input
+                            type="checkbox"
+                            checked={customPartEsInsumo}
+                            onChange={(e) => setCustomPartEsInsumo(e.target.checked)}
+                            className="rounded border-zinc-700 bg-zinc-900"
+                          />
+                          Es insumo
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => handleAddCustomPartNeed(false)}
+                          disabled={!customPartName.trim()}
+                          className="px-4 py-2.5 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 disabled:opacity-40"
+                        >
+                          <Plus className="w-4 h-4" /> Pedir Repuesto
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Lista de piezas pedidas (sin precios para el mecánico) */}
+                    {partNeeds.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[10px] font-bold uppercase text-zinc-500">
+                          Piezas e insumos pedidos ({partNeeds.length})
+                        </p>
+                        {partNeeds.map((pn) => (
+                          <div
+                            key={pn.id}
+                            className="flex items-center justify-between gap-2 p-2.5 bg-zinc-950 border border-zinc-800 rounded-xl"
+                          >
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-zinc-100">
+                                {pn.cantidad}x {pn.nombre}
+                              </span>
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400">
+                                {pn.esInsumo ? 'Insumo' : 'Repuesto'}
+                              </span>
+                              <span
+                                className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                                  pn.inventoryItemId
+                                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                    : 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
+                                }`}
+                              >
+                                {pn.inventoryItemId ? 'De inventario' : 'Por cotizar (externo)'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePartNeed(pn.id)}
+                              className="p-1 text-zinc-500 hover:text-red-400"
+                              title="Quitar"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* ═══════════════════════════════════════════════════ */}
+              {/* ETAPA 3: COTIZACIÓN (JEFE MECÁNICO)                 */}
+              {/* ═══════════════════════════════════════════════════ */}
+              {detailJob.estado === 'COTIZACION' && (
+                <div className="p-4 bg-zinc-950 border border-cyan-500/20 rounded-2xl mb-6 space-y-5">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-[11px] font-extrabold text-cyan-400">
+                      3
+                    </span>
+                    <h4 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
+                      <FileText className="w-4 h-4 text-cyan-400" /> Cotización — Verificación de Existencias y Confirmación
+                    </h4>
+                  </div>
+
+                  {/* Diagnóstico del mecánico en Check */}
+                  <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl">
+                    <p className="text-[10px] font-bold uppercase text-zinc-500 mb-1">
+                      Descripción del Check Inicial (Mecánico)
+                    </p>
+                    <p className="text-xs text-zinc-200">
+                      {detailJob.diagnosticoMecanico || 'Sin descripción registrada en Check Inicial.'}
+                    </p>
+                  </div>
+
+                  {/* Verificación de existencias y cotización de repuestos/insumos */}
+                  <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <h5 className="text-xs font-bold text-zinc-200 flex items-center gap-1.5">
+                        <Package className="w-4 h-4 text-cyan-400" /> Verificación de Repuestos e Insumos
+                      </h5>
+                      <span className="text-[10px] text-zinc-400">
+                        Lo que hay en stock puedes descontarlo; lo que falta, cotízalo poniendo su precio.
+                      </span>
+                    </div>
+
+                    {renderPartesTabla(true, true, true)}
+
+                    {/* Agregar ítem de inventario o repuesto cotizado extra */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-zinc-800">
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={partSearch}
+                          onChange={(e) => setPartSearch(e.target.value)}
+                          className="flex-1 px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs"
+                        >
+                          <option value="">+ Agregar de inventario...</option>
+                          {inventoryItems.map((inv) => (
+                            <option key={inv.id} value={inv.id}>
+                              {inv.nombre} (Stock: {inv.stock}) - ${Number(inv.precioUnitario || 0).toFixed(2)}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const item = inventoryItems.find((i: any) => i.id === partSearch);
+                            if (item) {
+                              handleAddPartNeed(item);
+                              setPartSearch('');
+                            }
+                          }}
+                          disabled={!partSearch}
+                          className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold rounded-lg disabled:opacity-40"
+                        >
+                          Agregar
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={customPartName}
+                          onChange={(e) => setCustomPartName(e.target.value)}
+                          placeholder="Cotizar repuesto externo..."
+                          className="flex-1 px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs"
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={customPartPrice}
+                          onChange={(e) => setCustomPartPrice(e.target.value)}
+                          placeholder="$ U."
+                          className="w-20 px-2 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs font-mono text-right"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleAddCustomPartNeed(true)}
+                          disabled={!customPartName.trim()}
+                          className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold rounded-lg disabled:opacity-40"
+                        >
+                          + Cotizar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Servicios y Mano de obra estimada */}
+                  <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl space-y-3">
+                    {catalogServices.length > 0 && (
+                      <div>
+                        <p className="text-[10px] font-bold uppercase text-zinc-500 mb-2 flex items-center gap-1">
+                          <Sparkles className="w-3 h-3 text-cyan-400" /> Agregar rápido del catálogo de servicios
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {catalogServices.slice(0, 8).map((svc) => (
+                            <button
+                              key={svc.id}
+                              type="button"
+                              onClick={() => handleAddServicioFromCatalog(svc)}
+                              disabled={!!addingServicioId}
+                              className="px-2.5 py-1 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded-lg text-[11px] text-zinc-300 flex items-center gap-1"
+                            >
+                              <Plus className="w-3 h-3 text-cyan-400" /> {svc.nombre}{' '}
+                              <span className="font-mono text-emerald-400">
+                                ${Number(svc.precioReferencial || 0).toFixed(2)}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {renderServiciosEditor(true)}
+                    <div className="flex items-center gap-3 flex-wrap pt-2 border-t border-zinc-800">
+                      <label className="text-xs font-bold text-zinc-300">Mano de obra ($ USD):</label>
                       <input
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        onChange={(e) => handleImageUpload(e, 'diagnosticoImagenes')}
-                        className="w-full text-xs text-zinc-400"
-                        disabled={uploading}
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={precioManoObraInput}
+                        onChange={(e) => setPrecioManoObraInput(e.target.value)}
+                        onBlur={savePrecioManoObra}
+                        placeholder="0.00"
+                        className="w-32 px-3 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs font-mono"
                       />
-                      {detailJob.diagnosticoImagenes && detailJob.diagnosticoImagenes.length > 0 && (
-                        <div className="flex gap-2 mt-2 flex-wrap">
-                          {detailJob.diagnosticoImagenes.map((url, i) => (
+                    </div>
+                    {renderTotalesCompleto()}
+                  </div>
+
+                  {/* Enviar cotización por WhatsApp + Viñeta de confirmación del Jefe Mecánico */}
+                  <div className="p-4 bg-zinc-900 border border-cyan-500/30 rounded-xl space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-bold text-zinc-100">
+                          1. Enviar Cotización al Cliente por WhatsApp
+                        </p>
+                        <p className="text-[11px] text-zinc-400">
+                          Se enviará el detalle de diagnóstico, servicios, repuestos cotizados y total en USD / Bs. (BCB).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSendWhatsAppApproval}
+                        disabled={sendingWhatsApp || !detailJob.clienteTelefono}
+                        title={
+                          !detailJob.clienteTelefono
+                            ? 'El cliente no tiene teléfono registrado'
+                            : 'Enviar cotización por WhatsApp'
+                        }
+                        className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-2 shrink-0 disabled:opacity-50"
+                      >
+                        {sendingWhatsApp ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Send className="w-4 h-4" />
+                        )}
+                        <span>
+                          {detailJob.autorizacionEstado === 'PENDIENTE_APROBACION'
+                            ? 'Reenviar Cotización WhatsApp'
+                            : 'Enviar Cotización por WhatsApp'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="pt-3 border-t border-zinc-800">
+                      <label
+                        onClick={() => !confirmingQuote && handleToggleCotizacionConfirmada()}
+                        className={`flex items-center gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
+                          detailJob.cotizacionConfirmada || detailJob.autorizacionEstado === 'APROBADO'
+                            ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
+                            : 'bg-zinc-950 border-zinc-700 hover:border-cyan-500/50 text-zinc-200'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={!!(detailJob.cotizacionConfirmada || detailJob.autorizacionEstado === 'APROBADO')}
+                          onChange={() => {}}
+                          disabled={confirmingQuote}
+                          className="w-5 h-5 rounded border-zinc-600 text-emerald-500 focus:ring-emerald-500"
+                        />
+                        <div className="flex-1">
+                          <p className="text-sm font-bold">
+                            Cotización confirmada por el cliente
+                          </p>
+                          <p className="text-[11px] text-zinc-400">
+                            {detailJob.cotizacionConfirmadaPor
+                              ? `Confirmada por: ${detailJob.cotizacionConfirmadaPor}`
+                              : 'Marca esta viñeta cuando el cliente confirme para habilitar el paso a Trabajando.'}
+                          </p>
+                        </div>
+                        {confirmingQuote && <Loader2 className="w-4 h-4 animate-spin" />}
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ═══════════════════════════════════════════════════ */}
+              {/* ETAPA 4: TRABAJANDO (MECÁNICO — MANOS SUCIAS UX)    */}
+              {/* ═══════════════════════════════════════════════════ */}
+              {detailJob.estado === 'TRABAJANDO' && (
+                <div className="p-4 bg-zinc-950 border border-purple-500/20 rounded-2xl mb-6 space-y-5">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-purple-500/10 border border-purple-500/30 text-[11px] font-extrabold text-purple-400">
+                      4
+                    </span>
+                    <h4 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
+                      <Wrench className="w-4 h-4 text-purple-400" /> Trabajando — Trazabilidad y Evidencia Fotográfica
+                    </h4>
+                  </div>
+
+                  {/* Control rápido Empezar / Terminar por mecánico */}
+                  {asignados.length > 0 && (
+                    <div className="space-y-2">
+                      {asignados.map((w) => {
+                        const active = !!w.inicio && !w.fin;
+                        const isMine = w.userId === user?.id;
+                        const canOperate = isMechanic ? isMine : true;
+                        return (
+                          <div
+                            key={w.key}
+                            className="flex flex-wrap items-center justify-between gap-3 p-3 bg-zinc-900 border border-zinc-800 rounded-2xl"
+                          >
+                            <div className="flex items-center gap-3">
+                              <div className="w-9 h-9 rounded-full bg-purple-500/10 border border-purple-500/20 flex items-center justify-center">
+                                <User className="w-4 h-4 text-purple-400" />
+                              </div>
+                              <div>
+                                <p className="text-sm font-bold text-zinc-100">{w.nombre}</p>
+                                <p className="text-[11px] text-zinc-500">
+                                  {active
+                                    ? 'En curso ahora'
+                                    : w.fin
+                                      ? `Finalizado (${w.horasReales ?? 0} h)`
+                                      : 'Listo para iniciar'}
+                                </p>
+                              </div>
+                            </div>
+                            {canOperate && !w.inicio && (
+                              <button
+                                type="button"
+                                onClick={() => handleStartWork(w)}
+                                className="px-5 py-3 bg-brand-600 hover:bg-brand-700 text-white text-sm font-bold rounded-2xl flex items-center gap-2"
+                              >
+                                <Play className="w-4 h-4" /> Empezar Trabajo
+                              </button>
+                            )}
+                            {canOperate && active && (
+                              <button
+                                type="button"
+                                onClick={() => handleStopWork(w)}
+                                className="px-5 py-3 bg-red-600 hover:bg-red-700 text-white text-sm font-bold rounded-2xl flex items-center gap-2"
+                              >
+                                <Square className="w-4 h-4" /> Pausar / Terminar Reloj
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Descripción del trabajo con micrófono grande */}
+                  <div className="p-4 bg-zinc-900 border border-zinc-800 rounded-2xl space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <label className="text-sm font-bold text-zinc-100 block">
+                          Descripción del trabajo realizado (Trazabilidad)
+                        </label>
+                        <p className="text-[11px] text-zinc-500">
+                          Toca el micrófono para dictar sin ensuciar la pantalla; se transcribe y guarda automáticamente.
+                        </p>
+                      </div>
+                      <VoiceDictationButton
+                        size="lg"
+                        label="Dictar trabajo por voz"
+                        onTranscript={(text) => {
+                          const next =
+                            (descripcionTrabajoInput ? descripcionTrabajoInput + ' ' : '') + text;
+                          setDescripcionTrabajoInput(next);
+                          saveDescripcionTrabajo(next);
+                        }}
+                        title="Dictar trabajo realizado"
+                      />
+                    </div>
+                    <textarea
+                      value={descripcionTrabajoInput}
+                      onChange={(e) => setDescripcionTrabajoInput(e.target.value)}
+                      onBlur={() => saveDescripcionTrabajo()}
+                      rows={3}
+                      placeholder="Detalla qué cambios, ajustes o reparaciones se realizaron..."
+                      className="w-full px-3.5 py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-sm focus:outline-none focus:border-purple-500 resize-none"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => saveDescripcionTrabajo()}
+                        disabled={savingTrabajoDesc}
+                        className="px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+                      >
+                        <Save className="w-4 h-4" /> {savingTrabajoDesc ? 'Guardando...' : 'Guardar descripción'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 3 Fotos del Problema + 3 Fotos del Problema Solucionado (Botones grandes) */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* 3 fotos del problema */}
+                    <div className="p-4 bg-zinc-900 border border-amber-500/20 rounded-2xl space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h5 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                          1. Fotos del Problema ({(detailJob.diagnosticoImagenes || []).length}/3)
+                        </h5>
+                        {uploading && <Loader2 className="w-4 h-4 animate-spin text-zinc-400" />}
+                      </div>
+                      {(detailJob.diagnosticoImagenes || []).length < 3 && (
+                        <div className="flex flex-col gap-2">
+                          <label className="w-full py-3.5 px-4 bg-amber-600 hover:bg-amber-700 text-white text-sm font-bold rounded-2xl cursor-pointer flex items-center justify-center gap-2 shadow-lg">
+                            <Camera className="w-5 h-5" />
+                            <span>Sacar Foto del Problema</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              className="hidden"
+                              onChange={(e) => handleImageUpload(e, 'diagnosticoImagenes', 3)}
+                              disabled={uploading}
+                            />
+                          </label>
+                          <label className="w-full py-2.5 px-4 bg-zinc-950 hover:bg-zinc-800 text-zinc-300 text-xs font-bold rounded-xl cursor-pointer flex items-center justify-center gap-2 border border-zinc-700">
+                            <ImageIcon className="w-4 h-4" />
+                            <span>Subir de galería</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              multiple
+                              className="hidden"
+                              onChange={(e) => handleImageUpload(e, 'diagnosticoImagenes', 3)}
+                              disabled={uploading}
+                            />
+                          </label>
+                        </div>
+                      )}
+                      {(detailJob.diagnosticoImagenes || []).length > 0 && (
+                        <div className="grid grid-cols-3 gap-2">
+                          {(detailJob.diagnosticoImagenes || []).map((url, i) => (
                             <div key={i} className="relative group">
                               <img
                                 src={url}
-                                alt=""
-                                className="w-16 h-16 object-cover rounded-lg border border-zinc-800"
+                                alt={`Problema ${i + 1}`}
+                                className="w-full h-24 object-cover rounded-xl border border-zinc-800"
                               />
                               <button
+                                type="button"
                                 onClick={() => handleRemoveImage(url, 'diagnosticoImagenes')}
-                                className="absolute -top-1 -right-1 w-4 h-4 bg-red-600 rounded-full text-white text-[8px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                                className="absolute top-1 right-1 w-6 h-6 bg-red-600 rounded-full text-white text-xs font-bold flex items-center justify-center shadow"
                               >
-                                x
+                                ×
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 3 fotos del problema solucionado */}
+                    <div className="p-4 bg-zinc-900 border border-emerald-500/20 rounded-2xl space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h5 className="text-xs font-bold text-emerald-300 uppercase tracking-wider">
+                          2. Fotos Solucionado ({(detailJob.imagenesTerminado || []).length}/3)
+                        </h5>
+                        {uploading && <Loader2 className="w-4 h-4 animate-spin text-zinc-400" />}
+                      </div>
+                      {(detailJob.imagenesTerminado || []).length < 3 && (
+                        <div className="flex flex-col gap-2">
+                          <label className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-2xl cursor-pointer flex items-center justify-center gap-2 shadow-lg">
+                            <Camera className="w-5 h-5" />
+                            <span>Sacar Foto Solucionado</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              className="hidden"
+                              onChange={(e) => handleImageUpload(e, 'imagenesTerminado', 3)}
+                              disabled={uploading}
+                            />
+                          </label>
+                          <label className="w-full py-2.5 px-4 bg-zinc-950 hover:bg-zinc-800 text-zinc-300 text-xs font-bold rounded-xl cursor-pointer flex items-center justify-center gap-2 border border-zinc-700">
+                            <ImageIcon className="w-4 h-4" />
+                            <span>Subir de galería</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              multiple
+                              className="hidden"
+                              onChange={(e) => handleImageUpload(e, 'imagenesTerminado', 3)}
+                              disabled={uploading}
+                            />
+                          </label>
+                        </div>
+                      )}
+                      {(detailJob.imagenesTerminado || []).length > 0 && (
+                        <div className="grid grid-cols-3 gap-2">
+                          {(detailJob.imagenesTerminado || []).map((url, i) => (
+                            <div key={i} className="relative group">
+                              <img
+                                src={url}
+                                alt={`Solucionado ${i + 1}`}
+                                className="w-full h-24 object-cover rounded-xl border border-zinc-800"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveImage(url, 'imagenesTerminado')}
+                                className="absolute top-1 right-1 w-6 h-6 bg-red-600 rounded-full text-white text-xs font-bold flex items-center justify-center shadow"
+                              >
+                                ×
                               </button>
                             </div>
                           ))}
@@ -1734,669 +2348,84 @@ export default function JobDetailModal({
                       )}
                     </div>
                   </div>
-
-                  <div className="flex flex-wrap items-end gap-2 pt-2 border-t border-zinc-800/60">
-                    <div className="space-y-1">
-                      <label className="text-[10px] text-zinc-500 font-bold uppercase">
-                        Kilometraje al ingresar
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={kmInput}
-                        onChange={(e) => setKmInput(e.target.value)}
-                        placeholder="125000"
-                        className="w-36 px-3 py-1.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-xs font-mono"
-                      />
-                    </div>
-                    <button
-                      onClick={handleSaveKm}
-                      disabled={savingKm || !kmInput.trim()}
-                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl"
-                    >
-                      {savingKm ? 'Guardando...' : 'Guardar Km'}
-                    </button>
-                    {kmError && <span className="text-xs text-red-400">{kmError}</span>}
-                  </div>
                 </div>
               )}
 
-              {/* ETAPA 2: CHECK_INICIAL */}
-              {detailJob.estado === 'CHECK_INICIAL' && (
-                <div className="p-4 bg-zinc-950 border border-amber-500/20 rounded-2xl mb-6 space-y-5">
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-500/10 border border-amber-500/30 text-[11px] font-extrabold text-amber-400">
-                      2
-                    </span>
-                    <h4 className="text-sm font-bold text-zinc-300 flex items-center gap-2">
-                      <ClipboardList className="w-4 h-4 text-amber-400" /> Check List — ¿Qué
-                      servicios se realizarán?
-                    </h4>
-                  </div>
-                  <p className="text-[11px] text-zinc-500 -mt-3">
-                    Selecciona uno o varios tipos de trabajo y agrega los servicios del catálogo con
-                    su precio.
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {allWorkTags.map((t) => {
-                      const on = tipoTrabajoSel.includes(t);
-                      const isCustom = workTags.some((w) => w.toLowerCase() === t.toLowerCase());
-                      return (
-                        <button
-                          key={t}
-                          onClick={() => toggleTipoTrabajo(t)}
-                          disabled={isMechanic}
-                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
-                            on
-                              ? 'bg-amber-500/10 border-amber-500/40 text-amber-300'
-                              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-500'
-                          } ${isMechanic ? 'cursor-default opacity-80' : ''}`}
-                        >
-                          {isCustom && <Tag className="w-3 h-3" />}
-                          {t}
-                        </button>
-                      );
-                    })}
-                    <button
-                      onClick={() => {
-                        if (!tipoTrabajoSel.includes('Otro')) toggleTipoTrabajo('Otro');
-                      }}
-                      disabled={isMechanic}
-                      className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
-                        tipoTrabajoSel.includes('Otro')
-                          ? 'bg-amber-500/10 border-amber-500/40 text-amber-300'
-                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-500'
-                      } ${isMechanic ? 'cursor-default opacity-80' : ''}`}
-                    >
-                      Otro
-                    </button>
-                  </div>
-                  {(tipoTrabajoSel.includes('Otro') || tipoTrabajoOtro) && (
-                    <div className="mt-3 flex gap-2 items-end flex-wrap">
-                      <div className="flex-1 min-w-[200px] space-y-1.5">
-                        <label className="text-[10px] text-zinc-500 font-bold uppercase block">
-                          Especificar tipo de trabajo
-                        </label>
-                        <input
-                          value={tipoTrabajoOtro}
-                          onChange={(e) => setTipoTrabajoOtro(e.target.value)}
-                          onBlur={() => saveTipoTrabajo(tipoTrabajoSel, tipoTrabajoOtro)}
-                          disabled={isMechanic}
-                          placeholder="Ej: Pintura automotriz..."
-                          className="w-full px-3 py-2 bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-100 text-xs focus:border-amber-500 disabled:opacity-60"
-                        />
-                      </div>
-                      {!isMechanic && (
-                        <button
-                          onClick={saveWorkTag}
-                          disabled={!tipoTrabajoOtro.trim()}
-                          className="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 disabled:opacity-40 shrink-0"
-                        >
-                          <Save className="w-3.5 h-3.5" /> Guardar tag
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="pt-3 border-t border-zinc-800">
-                    <h5 className="text-xs font-bold text-zinc-300 flex items-center gap-1.5 mb-2">
-                      <Sparkles className="w-3.5 h-3.5 text-brand-400" /> Servicios del catálogo (con
-                      precio)
-                    </h5>
-                    {catalogServices.length === 0 ? (
-                      <p className="text-[11px] text-zinc-500">
-                        No hay servicios en el catálogo. Agrega servicios desde el perfil del taller.
-                      </p>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto">
-                        {catalogServices.map((svc) => {
-                          const already = serviciosRealizados.some((s) => s.nombre === svc.nombre);
-                          return (
-                            <button
-                              key={svc.id}
-                              type="button"
-                              onClick={() => handleAddServicioFromCatalog(svc)}
-                              disabled={already || !!addingServicioId || isMechanic}
-                              className="flex items-center justify-between gap-2 p-2.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-left transition-colors disabled:opacity-50"
-                            >
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold text-zinc-200 truncate">
-                                  {svc.nombre}
-                                </p>
-                                {svc.materialesSugeridos && svc.materialesSugeridos.length > 0 && (
-                                  <p className="text-[10px] text-zinc-500 truncate">
-                                    {svc.materialesSugeridos.length} insumos incluidos
-                                  </p>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <span className="text-xs font-mono font-bold text-emerald-400">
-                                  ${Number(svc.precioReferencial || 0).toFixed(2)}
-                                </span>
-                                {already ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                ) : addingServicioId === svc.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400" />
-                                ) : (
-                                  <Plus className="w-3.5 h-3.5 text-zinc-500" />
-                                )}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {serviciosRealizados.length > 0 && (
-                    <div className="pt-3 border-t border-zinc-800">
-                      <h5 className="text-xs font-bold text-zinc-300 mb-2">
-                        Presupuesto estimado ({serviciosRealizados.length} servicios)
-                      </h5>
-                      <div className="space-y-1">
-                        {serviciosRealizados.map((s) => (
-                          <div
-                            key={s.id}
-                            className="flex items-center justify-between text-xs p-2 bg-zinc-900 border border-zinc-800 rounded-lg"
-                          >
-                            <span className="text-zinc-300">{s.nombre}</span>
-                            <span className="font-mono text-zinc-400">
-                              ${(Number(s.precio) || 0).toFixed(2)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="pt-3 border-t border-zinc-800 flex items-center justify-between gap-3 flex-wrap">
-                    <p className="text-[11px] text-zinc-500">
-                      {detailJob.autorizacionEstado === 'APROBADO'
-                        ? 'El cliente aprobó el presupuesto desde su app.'
-                        : detailJob.autorizacionEstado === 'RECHAZADO'
-                          ? 'El cliente rechazó el presupuesto. Puedes ajustar y enviarlo de nuevo.'
-                          : detailJob.autorizacionEstado === 'PENDIENTE_APROBACION'
-                            ? 'Presupuesto solicitado · Esperando respuesta del cliente en su app.'
-                            : 'Opcional: envía el presupuesto al cliente si surge un trabajo extra. No bloquea el flujo del vehículo.'}
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={handleRequestAppApproval}
-                        disabled={
-                          sendingWhatsApp ||
-                          detailJob.autorizacionEstado === 'APROBADO' ||
-                          !detailJob.requestId
-                        }
-                        title={
-                          !detailJob.requestId
-                            ? 'Este vehículo no tiene cliente con cuenta vinculada'
-                            : undefined
-                        }
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        {sendingWhatsApp ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Send className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {detailJob.autorizacionEstado === 'PENDIENTE_APROBACION'
-                            ? 'Reenviar solicitud'
-                            : 'Solicitar Aprobación al Cliente'}
-                        </span>
-                      </button>
-                      <button
-                        onClick={handleSendWhatsAppApproval}
-                        disabled={sendingWhatsApp || !detailJob.clienteTelefono}
-                        title={
-                          !detailJob.clienteTelefono
-                            ? 'Agrega el teléfono del cliente para enviar WhatsApp'
-                            : 'Alternativa: enviar también por WhatsApp'
-                        }
-                        className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-semibold rounded-xl flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>WhatsApp (opcional)</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* ETAPA 3: TRABAJANDO */}
-              {detailJob.estado === 'TRABAJANDO' && (
-                <div className="p-4 bg-zinc-950 border border-purple-500/20 rounded-2xl mb-6 space-y-5">
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-purple-500/10 border border-purple-500/30 text-[11px] font-extrabold text-purple-400">
-                      3
-                    </span>
-                    <h4 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
-                      <Wrench className="w-4 h-4 text-purple-400" /> Trabajando — Mecánicos y
-                      Servicios
-                    </h4>
-                  </div>
-                  {isMechanic && (
-                    <p className="text-[11px] text-zinc-500 -mt-3">
-                      Tu rol aquí: pulsa <span className="font-bold text-brand-400">Empezar</span>{' '}
-                      al iniciar y <span className="font-bold text-red-400">Terminar</span> al
-                      finalizar, sube hasta 5{' '}
-                      <span className="font-bold text-zinc-300">fotos del arreglo</span> (cámara o
-                      galería) y pide insumos o repuestos a almacén. Al terminar solo se guarda tu
-                      hora de inicio y fin; las horas a pagar las registra el administrador al
-                      finalizar el vehículo.
-                    </p>
-                  )}
-
-                  <div>
-                    <div className="flex items-center justify-between mb-3">
-                      <h4 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
-                        <Wrench className="w-4 h-4 text-purple-400" /> Mecánicos Asignados
-                      </h4>
-                      {!isMechanic && (detailJob.mecanicosAsignados || []).length === 0 && (
-                        <span className="text-xs text-red-400 font-bold animate-pulse">
-                          ⚠️ Debe asignar un mecánico responsable
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="space-y-2 mb-3">
-                      {(detailJob.mecanicosAsignados || []).map((w) => {
-                        const active = !!w.inicio && !w.fin;
-                        const isMine = w.userId === user?.id;
-                        const canOperate = isMechanic ? isMine : true;
-                        return (
-                          <div
-                            key={w.key}
-                            className="flex items-center gap-3 p-3 bg-zinc-900 border border-zinc-800 rounded-xl"
-                          >
-                            <div className="w-8 h-8 rounded-full bg-purple-500/10 border border-purple-500/20 flex items-center justify-center shrink-0">
-                              <User className="w-4 h-4 text-purple-400" />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-center gap-2">
-                                <p className="text-sm text-zinc-200 font-semibold">{w.nombre}</p>
-                                {active && (
-                                  <span className="flex items-center gap-1 text-[9px] font-bold text-brand-400">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-brand-400 animate-pulse" />
-                                    EN CURSO
-                                  </span>
-                                )}
-                                {w.horasReales != null && (
-                                  <span className="text-[10px] text-zinc-500 font-mono">
-                                    {w.horasReales} h
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-[10px] text-zinc-500">
-                                {w.inicio
-                                  ? `Inicio: ${new Date(w.inicio).toLocaleString('es-VE', {
-                                      day: '2-digit',
-                                      month: 'short',
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                    })}`
-                                  : 'Sin iniciar'}
-                                {w.fin
-                                  ? ` · Fin: ${new Date(w.fin).toLocaleString('es-VE', {
-                                      day: '2-digit',
-                                      month: 'short',
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                    })}`
-                                  : ''}
-                              </p>
-                            </div>
-                            {canOperate && !w.inicio && (
-                              <button
-                                onClick={() => handleStartWork(w)}
-                                className="px-2.5 py-1.5 bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold rounded-lg flex items-center gap-1 transition-colors"
-                              >
-                                <Play className="w-3 h-3" /> Empezar
-                              </button>
-                            )}
-                            {canOperate && active && (
-                              <button
-                                onClick={() => handleStopWork(w)}
-                                className="px-2.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold rounded-lg flex items-center gap-1 transition-colors"
-                              >
-                                <Square className="w-3 h-3" /> Terminar
-                              </button>
-                            )}
-                            {!isMechanic && !w.inicio && (
-                              <button
-                                onClick={() => handleRemoveMecanico(w)}
-                                className="p-1.5 text-zinc-500 hover:text-red-400 transition-colors"
-                                title="Quitar"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {!isMechanic && (
-                      <div className="flex gap-2 items-end mb-3">
-                        <div className="flex-1 space-y-1.5">
-                          <label className="text-[10px] text-zinc-500 font-bold uppercase">
-                            Asignar mecánico
-                          </label>
-                          <select
-                            value={assignUserId}
-                            onChange={(e) => setAssignUserId(e.target.value)}
-                            className="w-full px-3 py-2 bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-100 text-xs focus:outline-none focus:border-purple-500"
-                          >
-                            <option value="">Seleccionar mecánico...</option>
-                            {teamUsers.map((u: any) => (
-                              <option key={u.id} value={u.id}>
-                                {u.name} ({u.role})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <button
-                          onClick={handleAsignarMecanico}
-                          disabled={!assignUserId || savingDetail}
-                          className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-lg shrink-0 disabled:opacity-40 flex items-center gap-1"
-                        >
-                          <Plus className="w-3.5 h-3.5" /> Asignar
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="pt-4 border-t border-zinc-800 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
-                        <Camera className="w-4 h-4 text-purple-400" /> Fotos del arreglo
-                        <span className="text-[10px] text-zinc-500 font-mono">
-                          ({(detailJob.imagenesTerminado || []).length}/5)
-                        </span>
-                      </label>
-                      {uploading && <Loader2 className="w-4 h-4 animate-spin text-zinc-400" />}
-                    </div>
-                    {(detailJob.imagenesTerminado || []).length < 5 && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <label className="px-3 py-2 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-bold rounded-xl cursor-pointer flex items-center gap-2 border border-zinc-700">
-                          <Camera className="w-4 h-4 text-purple-400" />
-                          <span>Tomar foto</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            capture="environment"
-                            className="hidden"
-                            onChange={(e) => handleImageUpload(e, 'imagenesTerminado')}
-                            disabled={uploading}
-                          />
-                        </label>
-                        <label className="px-3 py-2 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-bold rounded-xl cursor-pointer flex items-center gap-2 border border-zinc-700">
-                          <ImageIcon className="w-4 h-4" />
-                          <span>Subir de galería</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            multiple
-                            className="hidden"
-                            onChange={(e) => handleImageUpload(e, 'imagenesTerminado')}
-                            disabled={uploading}
-                          />
-                        </label>
-                        <span className="text-[11px] text-zinc-500">
-                          Se comprimen y convierten a WebP automáticamente.
-                        </span>
-                      </div>
-                    )}
-                    {(detailJob.imagenesTerminado || []).length === 0 ? (
-                      <p className="text-[11px] text-zinc-500">
-                        Sin fotos aún. Sube evidencia de los arreglos desde la cámara o la galería
-                        (máx. 5). Aparecerán automáticamente en la etapa &quot;Terminado&quot;.
-                      </p>
-                    ) : (
-                      <div className="flex gap-2 flex-wrap">
-                        {(detailJob.imagenesTerminado || []).map((url, i) => (
-                          <div key={i} className="relative group">
-                            <img
-                              src={url}
-                              alt=""
-                              className="w-20 h-20 object-cover rounded-lg border border-zinc-800"
-                            />
-                            <button
-                              onClick={() => handleRemoveImage(url, 'imagenesTerminado')}
-                              className="absolute -top-1 -right-1 w-4 h-4 bg-red-600 rounded-full text-white text-[8px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                            >
-                              x
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {!isMechanic && (
-                    <div className="pt-4 border-t border-zinc-800">
-                      {renderServiciosEditor(!isMechanic)}
-                    </div>
-                  )}
-
-                  <div className="pt-4 border-t border-zinc-800">
-                    <div className="flex items-center justify-between mb-3">
-                      <div>
-                        <h4 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
-                          <Package className="w-4 h-4 text-amber-400" /> Insumos / Repuestos —
-                          Solicitudes a Almacén
-                        </h4>
-                        <p className="text-[11px] text-zinc-500">
-                          El mecánico pide lo que necesita; al aprobarlo el jefe mecánico o el admin,
-                          se descuenta del inventario general.
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {!isMechanic && (
-                          <button
-                            type="button"
-                            onClick={() => setIsLoadSuggestedOpen(true)}
-                            className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-xl flex items-center gap-1.5"
-                          >
-                            <Sparkles className="w-3.5 h-3.5 text-amber-400" /> Cargar sugeridos de
-                            servicio
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setIsMaterialReqOpen(true)}
-                          className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
-                        >
-                          <Plus className="w-3.5 h-3.5" />{' '}
-                          {isMechanic ? 'Pedir insumo / repuesto' : 'Pedir a Almacén'}
-                        </button>
-                      </div>
-                    </div>
-
-                    {!isMechanic && (
-                      <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl">
-                        <p className="text-[10px] text-zinc-500 font-bold uppercase mb-2">
-                          Agregar insumo / repuesto del inventario
-                        </p>
-                        <div className="flex flex-wrap items-end gap-2">
-                          <div className="flex-1 min-w-[180px] space-y-1">
-                            <select
-                              value={partSearch}
-                              onChange={(e) => setPartSearch(e.target.value)}
-                              className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs"
-                            >
-                              <option value="">-- Seleccionar item --</option>
-                              {inventoryItems.map((inv) => (
-                                <option key={inv.id} value={inv.id}>
-                                  {inv.nombre} (Stock: {inv.stock})
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="w-20 space-y-1">
-                            <input
-                              type="number"
-                              min="1"
-                              value={newPartQty}
-                              onChange={(e) => setNewPartQty(e.target.value)}
-                              className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs font-mono text-center"
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const item = inventoryItems.find((i: any) => i.id === partSearch);
-                              if (item) {
-                                handleAddPartNeed(item);
-                                setPartSearch('');
-                              }
-                            }}
-                            disabled={!partSearch}
-                            className="px-3 py-2 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-lg flex items-center gap-1 disabled:opacity-40"
-                          >
-                            <Plus className="w-3.5 h-3.5" /> Agregar
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {renderPartesTabla(!isMechanic)}
-
-                    {materialRequests.length === 0 ? (
-                      <div className="p-4 bg-zinc-900 border border-zinc-800 rounded-xl text-center text-xs text-zinc-500">
-                        No hay solicitudes de material pendientes para este vehículo.
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        {materialRequests.map((mr) => (
-                          <div
-                            key={mr.id}
-                            className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                          >
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-semibold text-zinc-200 text-sm">
-                                  {mr.inventoryItem?.nombre || 'Material'}
-                                </span>
-                                <span className="text-xs text-zinc-400 font-mono">
-                                  Cant: {mr.cantidad}
-                                </span>
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${
-                                    mr.estado === 'ENTREGADA'
-                                      ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                                      : mr.estado === 'APROBADA'
-                                        ? 'bg-blue-500/10 text-blue-400 border border-blue-500/30'
-                                        : mr.estado === 'RECHAZADA'
-                                          ? 'bg-red-500/10 text-red-400 border border-red-500/30'
-                                          : 'bg-amber-500/10 text-amber-400 border border-amber-500/30'
-                                  }`}
-                                >
-                                  {mr.estado}
-                                </span>
-                              </div>
-                              <p className="text-[10px] text-zinc-500 mt-1">
-                                Solicitado por {mr.solicitadoPor || '—'}
-                                {mr.aprobadoPor && ` · Aprobado por ${mr.aprobadoPor}`}
-                                {mr.entregadoPor && ` · Entregado por ${mr.entregadoPor}`}
-                                {mr.justificacion && ` · ${mr.justificacion}`}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              {mr.estado === 'PENDIENTE' && canApproveMaterials && (
-                                <>
-                                  <button
-                                    onClick={() => handleApproveMaterialRequest(mr.id, true)}
-                                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg"
-                                  >
-                                    Aprobar
-                                  </button>
-                                  <button
-                                    onClick={() => handleApproveMaterialRequest(mr.id, false)}
-                                    className="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg"
-                                  >
-                                    Rechazar
-                                  </button>
-                                </>
-                              )}
-                              {mr.estado === 'APROBADA' && canDeliverMaterials && (
-                                <button
-                                  onClick={() => handleDeliverMaterialRequest(mr.id, mr.cantidad)}
-                                  className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg"
-                                >
-                                  Entregar de almacén
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* ETAPA 4: TERMINADO */}
+              {/* ═══════════════════════════════════════════════════ */}
+              {/* ETAPA 5: REVISIÓN SUPERVISOR / CONTABILIDAD         */}
+              {/* ═══════════════════════════════════════════════════ */}
               {detailJob.estado === 'TERMINADO' && (
-                <div className="p-4 bg-zinc-950 border border-emerald-500/20 rounded-2xl mb-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="p-4 bg-zinc-950 border border-orange-500/20 rounded-2xl mb-6 space-y-5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-extrabold text-emerald-400">
-                        4
+                      <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-orange-500/10 border border-orange-500/30 text-[11px] font-extrabold text-orange-400">
+                        5
                       </span>
                       <h4 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
-                        <FileText className="w-4 h-4 text-emerald-400" /> Terminado — Parte Económico
+                        <ShieldCheck className="w-4 h-4 text-orange-400" /> Revisión Supervisor y Contabilidad
                       </h4>
                     </div>
-                    {!isMechanic && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        {isWorkshopAdmin && (
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {canEditAccounting && (
+                        <>
                           <button
                             type="button"
                             onClick={() => setShowAdminPrevEdit((v) => !v)}
-                            className={`px-3 py-1.5 text-xs font-bold rounded-xl flex items-center gap-1.5 border transition-colors ${
-                              showAdminPrevEdit
-                                ? 'bg-brand-600/20 border-brand-500 text-brand-300'
-                                : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border-zinc-700'
-                            }`}
+                            className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold rounded-xl flex items-center gap-1.5"
                           >
-                            <Edit2 className="w-3.5 h-3.5" />
-                            {showAdminPrevEdit
-                              ? 'Ocultar datos anteriores'
-                              : 'Editar datos anteriores'}
+                            <Edit2 className="w-3.5 h-3.5 text-amber-400" />
+                            {showAdminPrevEdit ? 'Ocultar datos del auto' : 'Editar datos previos'}
                           </button>
-                        )}
-                        {canAdjustCost && (
                           <button
                             type="button"
                             onClick={openCostModal}
-                            className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold rounded-xl flex items-center gap-1.5 border border-zinc-700"
+                            className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold rounded-xl flex items-center gap-1.5"
                           >
-                            <DollarSign className="w-3.5 h-3.5 text-brand-400" /> Ajustar Costo /
-                            Descuentos / IVA
+                            <DollarSign className="w-3.5 h-3.5 text-brand-400" /> Descuento e IVA
                           </button>
-                        )}
-                        {detailJob.clienteTelefono && (
-                          <button
-                            type="button"
-                            onClick={handleSendWhatsAppReady}
-                            disabled={sendingReadyWhatsApp}
-                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            {sendingReadyWhatsApp ? 'Enviando...' : 'WhatsApp: Vehículo Listo'}
-                          </button>
-                        )}
-                      </div>
-                    )}
+                        </>
+                      )}
+                    </div>
                   </div>
 
-                  {isWorkshopAdmin && showAdminPrevEdit && (
-                    <div className="p-4 bg-zinc-900 border border-brand-500/30 rounded-2xl space-y-4">
-                      <h5 className="text-xs font-bold text-brand-300 uppercase tracking-wider flex items-center gap-1.5">
-                        <Edit2 className="w-3.5 h-3.5" /> Edición de datos de etapas anteriores (Admin)
-                      </h5>
+                  {/* Resumen técnico del mecánico (solo lectura rápida + fotos) */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 bg-zinc-900 border border-zinc-800 rounded-xl">
+                    <div className="space-y-1.5">
+                      <p className="text-[10px] font-bold uppercase text-zinc-500">
+                        Trabajo realizado y diagnóstico
+                      </p>
+                      <p className="text-xs text-zinc-300">
+                        <strong>Check:</strong> {detailJob.diagnosticoMecanico || '—'}
+                      </p>
+                      <p className="text-xs text-zinc-300">
+                        <strong>Trazabilidad:</strong> {detailJob.descripcionTrabajo || '—'}
+                      </p>
+                    </div>
+                    <div className="flex gap-2 flex-wrap items-center">
+                      {(detailJob.diagnosticoImagenes || []).map((url, i) => (
+                        <img
+                          key={`p-${i}`}
+                          src={url}
+                          alt="Problema"
+                          className="w-14 h-14 object-cover rounded-lg border border-amber-500/40"
+                          title="Foto del problema"
+                        />
+                      ))}
+                      {(detailJob.imagenesTerminado || []).map((url, i) => (
+                        <img
+                          key={`s-${i}`}
+                          src={url}
+                          alt="Solucionado"
+                          className="w-14 h-14 object-cover rounded-lg border border-emerald-500/40"
+                          title="Foto solucionado"
+                        />
+                      ))}
+                    </div>
+                  </div>
 
+                  {/* Panel expandible para editar datos previos */}
+                  {canEditAccounting && showAdminPrevEdit && (
+                    <div className="p-4 bg-zinc-900 border border-amber-500/30 rounded-xl space-y-4">
                       <div className="space-y-2">
                         <p className="text-[11px] font-bold text-zinc-400">Vehículo y Cliente</p>
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -2479,34 +2508,32 @@ export default function JobDetailModal({
                           </button>
                         </div>
                       </div>
-
                       <div className="pt-3 border-t border-zinc-800 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="space-y-1.5">
-                          <label className="text-[10px] text-zinc-500 font-bold uppercase">
-                            Kilometraje
-                          </label>
-                          <div className="flex items-center gap-2">
+                        <div className="flex items-end gap-2">
+                          <div className="space-y-1">
+                            <label className="text-[10px] text-zinc-500 font-bold uppercase">
+                              Kilometraje
+                            </label>
                             <input
                               type="number"
                               min="0"
                               value={kmInput}
                               onChange={(e) => setKmInput(e.target.value)}
-                              placeholder="125000"
                               className="w-32 px-3 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs font-mono"
                             />
-                            <button
-                              type="button"
-                              onClick={handleSaveKm}
-                              disabled={savingKm || !kmInput.trim()}
-                              className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg disabled:opacity-50"
-                            >
-                              {savingKm ? 'Guardando...' : 'Guardar Km'}
-                            </button>
                           </div>
+                          <button
+                            type="button"
+                            onClick={handleSaveKm}
+                            disabled={savingKm}
+                            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg"
+                          >
+                            Guardar Km
+                          </button>
                         </div>
-                        <div className="space-y-1.5">
+                        <div className="space-y-1">
                           <label className="text-[10px] text-zinc-500 font-bold uppercase">
-                            Nivel de Combustible
+                            Combustible
                           </label>
                           <div className="grid grid-cols-5 gap-1">
                             {FUEL_LEVELS.map((fl) => (
@@ -2526,75 +2553,71 @@ export default function JobDetailModal({
                           </div>
                         </div>
                       </div>
-
-                      <div className="pt-3 border-t border-zinc-800 space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <label className="text-[10px] text-zinc-500 font-bold uppercase">
-                            Diagnóstico Mecánico
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => saveDiagnostico()}
-                            disabled={savingDiagnostico}
-                            className="px-2.5 py-1 bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold rounded-lg flex items-center gap-1"
-                          >
-                            <Save className="w-3 h-3" /> Guardar diagnóstico
-                          </button>
-                        </div>
-                        <textarea
-                          rows={2}
-                          value={diagnosticoInput}
-                          onChange={(e) => setDiagnosticoInput(e.target.value)}
-                          onBlur={() => saveDiagnostico()}
-                          placeholder="Diagnóstico..."
-                          className="w-full px-3 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs resize-none"
-                        />
-                      </div>
-
-                      <div className="pt-3 border-t border-zinc-800 space-y-2">
-                        <label className="text-[10px] text-zinc-500 font-bold uppercase block">
-                          Tipo de Trabajo
-                        </label>
-                        <div className="flex flex-wrap gap-1.5">
-                          {allWorkTags.map((t) => {
-                            const on = tipoTrabajoSel.includes(t);
-                            return (
-                              <button
-                                key={t}
-                                type="button"
-                                onClick={() => toggleTipoTrabajo(t)}
-                                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
-                                  on
-                                    ? 'bg-amber-500/10 border-amber-500/40 text-amber-300'
-                                    : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                                }`}
-                              >
-                                {t}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <div className="flex gap-2">
-                          <input
-                            value={tipoTrabajoOtro}
-                            onChange={(e) => setTipoTrabajoOtro(e.target.value)}
-                            onBlur={() => saveTipoTrabajo(tipoTrabajoSel, tipoTrabajoOtro)}
-                            placeholder="Otro tipo de trabajo..."
-                            className="flex-1 px-3 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 text-xs"
-                          />
-                        </div>
-                      </div>
                     </div>
                   )}
 
-                  {renderServiciosEditor(!isMechanic)}
+                  {/* Tipo de trabajo tags */}
+                  <div className="space-y-2">
+                    <label className="text-[10px] text-zinc-500 font-bold uppercase block">
+                      Etiquetas de Tipo de Trabajo
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {allWorkTags.map((t) => {
+                        const on = tipoTrabajoSel.includes(t);
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => toggleTipoTrabajo(t)}
+                            disabled={!canEditAccounting}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                              on
+                                ? 'bg-amber-500/10 border-amber-500/40 text-amber-300'
+                                : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {workTags.some((w) => w.toLowerCase() === t.toLowerCase()) && (
+                              <Tag className="w-2.5 h-2.5" />
+                            )}
+                            {t}
+                          </button>
+                        );
+                      })}
+                      {canEditAccounting && (
+                        <div className="inline-flex items-center gap-1">
+                          <input
+                            value={tipoTrabajoOtro}
+                            onChange={(e) => setTipoTrabajoOtro(e.target.value)}
+                            placeholder="+ Otro tag"
+                            className="w-28 px-2 py-1 bg-zinc-900 border border-zinc-800 rounded-lg text-[11px] text-zinc-100"
+                          />
+                          {tipoTrabajoOtro.trim() && (
+                            <button
+                              type="button"
+                              onClick={saveWorkTag}
+                              className="px-2 py-1 bg-amber-600 text-white text-[10px] font-bold rounded-lg"
+                            >
+                              Guardar
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Contabilidad 100% editable */}
+                  {renderServiciosEditor(canEditAccounting)}
                   {renderHorasEditables()}
+
                   <div>
-                    {renderPartesTabla(!isMechanic, isWorkshopAdmin)}
-                    {isWorkshopAdmin && (
+                    <h5 className="text-xs font-bold text-zinc-300 flex items-center gap-1.5 mb-2">
+                      <Package className="w-3.5 h-3.5 text-amber-400" /> Repuestos e Insumos (todos los precios editables)
+                    </h5>
+                    {renderPartesTabla(canEditAccounting, canEditAccounting)}
+                    {canEditAccounting && (
                       <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl space-y-2">
                         <p className="text-[10px] text-zinc-500 font-bold uppercase">
-                          Agregar pieza o insumo (Admin)
+                          Agregar pieza o insumo adicional
                         </p>
                         <div className="flex flex-wrap items-end gap-2">
                           <input
@@ -2633,7 +2656,7 @@ export default function JobDetailModal({
                           </label>
                           <button
                             type="button"
-                            onClick={handleAddCustomPartNeed}
+                            onClick={() => handleAddCustomPartNeed(true)}
                             disabled={!customPartName.trim()}
                             className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-lg flex items-center gap-1 disabled:opacity-40"
                           >
@@ -2643,13 +2666,39 @@ export default function JobDetailModal({
                       </div>
                     )}
                   </div>
+
                   {renderTotalesCompleto()}
 
+                  {/* Mensaje WhatsApp Contable con Vista Previa Modal */}
+                  <div className="p-4 bg-emerald-950/20 border border-emerald-500/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-bold text-emerald-300">
+                        Notificar al cliente para pago y recojo (WhatsApp)
+                      </p>
+                      <p className="text-[11px] text-zinc-400">
+                        Antes de enviar, verás una ventana previa con toda la información contable en USD y Bs. (BCB).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleOpenWhatsAppPaymentPreview}
+                      disabled={waPreviewLoading}
+                      className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-2 shrink-0 disabled:opacity-50"
+                    >
+                      {waPreviewLoading ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                      <span>Revisar y Enviar WhatsApp</span>
+                    </button>
+                  </div>
+
+                  {/* Conclusiones y Firma de salida */}
                   <div className="pt-3 border-t border-zinc-800 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
-                        <ClipboardList className="w-4 h-4 text-emerald-400" /> Conclusiones de
-                        Observaciones (opcional)
+                        <ClipboardList className="w-4 h-4 text-emerald-400" /> Conclusiones y Recomendaciones (opcional)
                       </label>
                       <div className="flex items-center gap-2">
                         <VoiceDictationButton
@@ -2658,8 +2707,7 @@ export default function JobDetailModal({
                             setConclusionesInput(next);
                             saveConclusiones(next);
                           }}
-                          disabled={isMechanic}
-                          title="Dictar conclusiones de entrega por voz"
+                          title="Dictar conclusiones por voz"
                         />
                         <button
                           type="button"
@@ -2675,142 +2723,55 @@ export default function JobDetailModal({
                       value={conclusionesInput}
                       onChange={(e) => setConclusionesInput(e.target.value)}
                       onBlur={() => saveConclusiones()}
-                      disabled={isMechanic}
                       rows={2}
-                      placeholder="Recomendaciones para el cliente, mantenimiento preventivo sugerido para el próximo servicio..."
-                      className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-xs focus:outline-none focus:border-brand-500 resize-none disabled:opacity-60"
+                      placeholder="Recomendaciones para el cliente..."
+                      className="w-full px-3 py-2 bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-100 text-xs focus:outline-none focus:border-brand-500 resize-none"
                     />
                   </div>
 
-                  <div className="pt-3 border-t border-zinc-800 space-y-2">
-                    <label className="text-[10px] text-zinc-500 font-bold uppercase flex items-center gap-1">
-                      <Camera className="w-3 h-3" /> Fotos del vehículo terminado (máx. 5)
-                    </label>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      onChange={(e) => handleImageUpload(e, 'imagenesTerminado')}
-                      className="w-full text-xs text-zinc-400"
-                      disabled={uploading}
-                    />
-                    {detailJob.imagenesTerminado && detailJob.imagenesTerminado.length > 0 && (
-                      <div className="flex gap-2 mt-2 flex-wrap">
-                        {detailJob.imagenesTerminado.map((url, i) => (
-                          <div key={i} className="relative group">
-                            <img
-                              src={url}
-                              alt=""
-                              className="w-16 h-16 object-cover rounded-lg border border-zinc-800"
-                            />
-                            <button
-                              onClick={() => handleRemoveImage(url, 'imagenesTerminado')}
-                              className="absolute -top-1 -right-1 w-4 h-4 bg-red-600 rounded-full text-white text-[8px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                            >
-                              x
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* ETAPA 5: SALIDA */}
-              {detailJob.estado === 'SALIDA' && (
-                <div className="p-4 bg-zinc-950 border border-orange-500/20 rounded-2xl mb-6 space-y-4">
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-orange-500/10 border border-orange-500/30 text-[11px] font-extrabold text-orange-400">
-                      5
-                    </span>
-                    <h4 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
-                      <PenTool className="w-4 h-4 text-orange-400" /> Salida — Firma del Cliente
-                    </h4>
-                  </div>
-
-                  {renderTotalesCompleto()}
-
-                  <div className="pt-3 border-t border-zinc-800">
-                    <h5 className="text-xs font-bold text-zinc-300 flex items-center gap-1.5 mb-2">
-                      <PenTool className="w-3.5 h-3.5 text-orange-400" /> Firma de Retiro del
-                      Cliente
-                    </h5>
+                  <div className="pt-3 border-t border-zinc-800 flex items-center justify-between flex-wrap gap-3">
+                    <div>
+                      <p className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
+                        <PenTool className="w-3.5 h-3.5 text-orange-400" /> Firma de conformidad del cliente (opcional)
+                      </p>
+                    </div>
                     {detailJob.firmaDigital ? (
                       <div className="flex items-center gap-3">
                         <img
                           src={detailJob.firmaDigital}
-                          alt="Firma cliente salida"
-                          className="h-16 bg-white rounded-lg p-1 border border-zinc-700"
+                          alt="Firma cliente"
+                          className="h-12 bg-white rounded-lg p-1 border border-zinc-700"
                         />
                         <button
+                          type="button"
                           onClick={() => {
                             setSigTarget('salida');
                             setSignatureOpen(true);
                           }}
-                          className="text-xs text-zinc-400 underline hover:text-zinc-200"
+                          className="text-xs text-zinc-400 underline"
                         >
                           Cambiar firma
                         </button>
                       </div>
                     ) : (
                       <button
+                        type="button"
                         onClick={() => {
                           setSigTarget('salida');
                           setSignatureOpen(true);
                         }}
-                        className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold rounded-xl flex items-center gap-2 border border-zinc-700"
+                        className="px-3 py-2 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-bold rounded-xl flex items-center gap-2 border border-zinc-700"
                       >
-                        <PenTool className="w-3.5 h-3.5 text-orange-400" /> Capturar firma en
-                        pantalla táctil
+                        <PenTool className="w-3.5 h-3.5 text-orange-400" /> Capturar firma táctil
                       </button>
                     )}
                   </div>
-
-                  {conclusionesInput && (
-                    <div className="pt-3 border-t border-zinc-800">
-                      <p className="text-[10px] text-zinc-500 font-bold uppercase mb-1">
-                        Conclusiones de observaciones
-                      </p>
-                      <p className="text-xs text-zinc-300">{conclusionesInput}</p>
-                    </div>
-                  )}
-
-                  {detailJob.imagenesTerminado && detailJob.imagenesTerminado.length > 0 && (
-                    <div className="pt-3 border-t border-zinc-800">
-                      <p className="text-[10px] text-zinc-500 font-bold uppercase mb-2">
-                        Fotos del vehículo terminado
-                      </p>
-                      <div className="flex gap-2 flex-wrap">
-                        {detailJob.imagenesTerminado.map((url, i) => (
-                          <img
-                            key={i}
-                            src={url}
-                            alt=""
-                            className="w-16 h-16 object-cover rounded-lg border border-zinc-800"
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {!isMechanic && detailJob.clienteTelefono && (
-                    <div className="pt-3 border-t border-zinc-800">
-                      <button
-                        type="button"
-                        onClick={handleSendWhatsAppReady}
-                        disabled={sendingReadyWhatsApp}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        {sendingReadyWhatsApp ? 'Enviando...' : 'WhatsApp: Vehículo Listo'}
-                      </button>
-                    </div>
-                  )}
                 </div>
               )}
 
-              {/* ETAPA 6: FINALIZADO */}
+              {/* ═══════════════════════════════════════════════════ */}
+              {/* ETAPA 6: FINALIZADO                                 */}
+              {/* ═══════════════════════════════════════════════════ */}
               {detailJob.estado === 'FINALIZADO' && (
                 <div className="p-4 bg-zinc-950 border border-emerald-500/20 rounded-2xl mb-6 space-y-4">
                   <div className="flex items-center gap-2">
@@ -2818,8 +2779,7 @@ export default function JobDetailModal({
                       6
                     </span>
                     <h4 className="text-sm font-bold text-zinc-200 flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400" /> Finalizado — Orden
-                      Cerrada
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400" /> Finalizado — Guardado en Historial Universal
                     </h4>
                   </div>
 
@@ -2847,21 +2807,31 @@ export default function JobDetailModal({
                     </div>
                   )}
 
-                  <div className="pt-3 border-t border-zinc-800 flex justify-end">
+                  <div className="pt-3 border-t border-zinc-800 flex justify-end gap-2 flex-wrap">
                     <button
+                      type="button"
                       onClick={() => onOpenReport(detailJob.id)}
                       className="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-xl flex items-center gap-2"
                     >
-                      <Download className="w-3.5 h-3.5" /> Descargar parte de servicio (PDF)
+                      <Download className="w-3.5 h-3.5" /> Descargar Reporte Bento (PDF)
                     </button>
+                    {onArchive && (
+                      <button
+                        type="button"
+                        onClick={() => onArchive(detailJob.id)}
+                        className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl flex items-center gap-2"
+                      >
+                        <Archive className="w-3.5 h-3.5" /> Sacar del CRM (Historial)
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
 
-              {/* Historial de estados */}
+              {/* Trazabilidad / Historial de estados */}
               <div className="p-4 bg-zinc-950 border border-zinc-800 rounded-2xl mb-6">
                 <h4 className="text-sm font-bold text-zinc-300 flex items-center gap-2 mb-4">
-                  <History className="w-4 h-4 text-zinc-500" /> Historial de estados
+                  <History className="w-4 h-4 text-zinc-500" /> Trazabilidad de estados
                 </h4>
                 {detailLogs.length === 0 ? (
                   <p className="text-xs text-zinc-500">No hay registros de transiciones.</p>
@@ -2883,7 +2853,7 @@ export default function JobDetailModal({
                                 {logMeta.label}
                               </span>
                               <span className="text-[10px] text-zinc-600">
-                                {new Date(log.createdAt).toLocaleString('es-VE', {
+                                {new Date(log.createdAt).toLocaleString('es-BO', {
                                   day: '2-digit',
                                   month: 'short',
                                   hour: '2-digit',
@@ -2918,42 +2888,65 @@ export default function JobDetailModal({
                 )}
               </div>
 
-              {/* Pie */}
-              {!isMechanic && (
-                <div className="mt-6 pt-4 border-t border-zinc-800 flex justify-end gap-3 flex-wrap">
-                  {detailJob.estado === 'FINALIZADO' && (
-                    <button
-                      onClick={() => {
-                        onClose();
-                        onOpenStatusModal(detailJob);
-                      }}
-                      className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm rounded-xl transition-colors flex items-center gap-2"
-                    >
-                      <RefreshCw className="w-4 h-4" /> Reabrir vehículo
-                    </button>
-                  )}
-                  {STATUS_META[detailJob.estado]?.next &&
-                    (() => {
-                      const faltaKm = detailJob.estado === 'INGRESANDO' && !detailJob.kilometraje;
-                      return (
-                        <button
-                          onClick={() => {
-                            onClose();
-                            onOpenStatusModal(detailJob);
-                          }}
-                          disabled={faltaKm}
-                          title={faltaKm ? 'Primero registra el kilometraje de ingreso' : undefined}
-                          className={`px-5 py-2.5 bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm rounded-xl transition-colors flex items-center gap-2 ${
-                            faltaKm ? 'opacity-50 cursor-not-allowed' : ''
-                          }`}
-                        >
-                          <span>
-                            Avanzar a {STATUS_META[STATUS_META[detailJob.estado].next!].label}
-                          </span>
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
-                      );
-                    })()}
+              {/* Pie de acciones */}
+              <div className="mt-6 pt-4 border-t border-zinc-800 flex justify-end gap-3 flex-wrap">
+                {!isMechanic && detailJob.estado === 'FINALIZADO' && (
+                  <button
+                    onClick={() => {
+                      onClose();
+                      onOpenStatusModal(detailJob);
+                    }}
+                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm rounded-xl transition-colors flex items-center gap-2"
+                  >
+                    <RefreshCw className="w-4 h-4" /> Reabrir vehículo
+                  </button>
+                )}
+
+                {(!isMechanic || canMechanicAdvanceHere) &&
+                  STATUS_META[detailJob.estado]?.next &&
+                  (() => {
+                    const missingInicial =
+                      detailJob.estado === 'INGRESANDO' &&
+                      (!detailJob.kilometraje ||
+                        !detailJob.nivelCombustible ||
+                        (detailJob.mecanicosAsignados || []).length === 0);
+                    const missingConfirm =
+                      detailJob.estado === 'COTIZACION' &&
+                      !detailJob.cotizacionConfirmada &&
+                      detailJob.autorizacionEstado !== 'APROBADO';
+                    const blocked = missingInicial || missingConfirm;
+                    const nextKey = STATUS_META[detailJob.estado].next!;
+                    const nextLabel =
+                      detailJob.estado === 'CHECK_INICIAL'
+                        ? 'Pasar a Jefe Mecánico (Cotización)'
+                        : detailJob.estado === 'TRABAJANDO'
+                          ? 'Terminar y Pasar a Supervisor (Revisión)'
+                          : `Avanzar a ${STATUS_META[nextKey].label}`;
+                    return (
+                      <button
+                        onClick={() => {
+                          onClose();
+                          onOpenStatusModal(detailJob);
+                        }}
+                        disabled={blocked}
+                        title={
+                          missingInicial
+                            ? 'Registra kilometraje, combustible y asigna un mecánico'
+                            : missingConfirm
+                              ? 'Marca la viñeta de cotización confirmada por el cliente'
+                              : undefined
+                        }
+                        className={`px-5 py-3 bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm rounded-xl transition-colors flex items-center gap-2 ${
+                          blocked ? 'opacity-50 cursor-not-allowed' : ''
+                        }`}
+                      >
+                        <span>{nextLabel}</span>
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    );
+                  })()}
+
+                {!isMechanic && (
                   <button
                     onClick={() => {
                       onClose();
@@ -2963,32 +2956,13 @@ export default function JobDetailModal({
                   >
                     <Edit2 className="w-4 h-4" /> Editar datos
                   </button>
-                </div>
-              )}
+                )}
+              </div>
             </>
           )}
         </div>
       </div>
 
-      <MaterialRequestModal
-        open={isMaterialReqOpen}
-        inventoryItems={inventoryItems}
-        matReqItemId={matReqItemId}
-        matReqQty={matReqQty}
-        matReqNotas={matReqNotas}
-        savingMatReq={savingMatReq}
-        onItemChange={setMatReqItemId}
-        onQtyChange={setMatReqQty}
-        onNotasChange={setMatReqNotas}
-        onClose={() => setIsMaterialReqOpen(false)}
-        onSubmit={handleCreateMaterialRequest}
-      />
-      <SuggestedMaterialsModal
-        open={isLoadSuggestedOpen}
-        catalogServices={catalogServices}
-        onSelect={handleLoadSuggestedMaterials}
-        onClose={() => setIsLoadSuggestedOpen(false)}
-      />
       <CostAdjustmentModal
         open={costModalOpen}
         editPrecioServicio={editPrecioServicio}
@@ -3013,7 +2987,19 @@ export default function JobDetailModal({
         onClose={() => setSignatureOpen(false)}
         onSave={handleSaveSignature}
       />
+      <WhatsAppPaymentPreviewModal
+        open={waPreviewOpen}
+        telefono={waPreviewPhone}
+        mensaje={waPreviewMsg}
+        totalUsd={waPreviewTotals.usd}
+        totalBob={waPreviewTotals.bob}
+        rateBcb={waPreviewTotals.rate}
+        sending={waPreviewSending}
+        onTelefonoChange={setWaPreviewPhone}
+        onMensajeChange={setWaPreviewMsg}
+        onClose={() => setWaPreviewOpen(false)}
+        onConfirmSend={handleConfirmSendWhatsAppPayment}
+      />
     </>
   );
 }
-

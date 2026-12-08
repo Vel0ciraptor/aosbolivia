@@ -28,6 +28,7 @@ import {
   DeliverMaterialRequestDto,
   CustomerApprovalDecisionDto,
   SendApprovalWhatsAppDto,
+  SendPaymentWhatsAppDto,
 } from './dto/workshop-job.dto';
 import { ExchangeRateService } from './exchange-rate.service';
 import { WhatsAppService } from './whatsapp.service';
@@ -47,14 +48,13 @@ import sharp from 'sharp';
 const MECHANIC_ROLE = 'MECANICO';
 const MECHANIC_EDITABLE_STATES = ['CHECK_INICIAL', 'TRABAJANDO'];
 
-// Flujo de etapas del vehículo en el CRM. Avanzar una etapa está permitido para
-// cualquier rol autorizado; retroceder (o reabrir) es exclusivo del administrador.
+// Flujo de etapas del vehículo en el CRM.
 const STATUS_FLOW = [
   'INGRESANDO',
   'CHECK_INICIAL',
+  'COTIZACION',
   'TRABAJANDO',
   'TERMINADO',
-  'SALIDA',
   'FINALIZADO',
 ];
 
@@ -71,8 +71,9 @@ const WORKLOG_ADMIN_ROLES = ['JEFE_MECANICO'];
 // Aprobación de pedidos de insumos/repuestos: Jefe Mecánico o Admin (dueño del taller).
 const MATERIAL_APPROVER_ROLES = ['JEFE_MECANICO', 'WORKSHOP'];
 
-// Fotos de vehículos: máximo 5 por etapa y conversión automática a WebP
+// Fotos de vehículos: máximo 5 en ingreso y máximo 3 en problema / solucionado
 const MAX_JOB_PHOTOS = 5;
+const MAX_WORK_EVIDENCE_PHOTOS = 3;
 const WEBP_MAX_WIDTH = 1600;
 const WEBP_QUALITY = 80;
 const NON_WEBP_EXT_RE = /\.(jpe?g|png|gif)$/i;
@@ -330,13 +331,22 @@ export class WorkshopsService implements OnModuleInit {
   // CRM - Workshop Jobs
   // ─────────────────────────────────────────────
 
-  async findJobs(workshopId: string, estado?: string, role?: string, userId?: string) {
+  async findJobs(
+    workshopId: string,
+    estado?: string,
+    role?: string,
+    userId?: string,
+    includeArchived = false,
+  ) {
     // Un usuario sin taller (p. ej. un CLIENT) no debe listar jobs: Prisma
     // ignora `undefined` en el where y devolvería TODOS los jobs del sistema.
     if (!workshopId) {
       throw new ForbiddenException('No tienes un taller asociado');
     }
     const where: any = { workshopId };
+    if (!includeArchived) {
+      where.archivedFromCrm = false;
+    }
     if (estado) where.estado = estado;
     if (role === MECHANIC_ROLE) {
       if (!estado || !MECHANIC_EDITABLE_STATES.includes(estado)) {
@@ -346,7 +356,7 @@ export class WorkshopsService implements OnModuleInit {
         where.mecanicosAsignados = { array_contains: [{ userId }] };
       }
     }
-    return this.prisma.workshopJob.findMany({
+    const jobs = await this.prisma.workshopJob.findMany({
       where,
       include: {
         logs: { orderBy: { createdAt: 'desc' }, take: 1 },
@@ -355,6 +365,40 @@ export class WorkshopsService implements OnModuleInit {
       },
       orderBy: { createdAt: 'desc' },
     });
+
+    if (role === MECHANIC_ROLE) {
+      return jobs.map((job) => ({
+        id: job.id,
+        marca: job.marca,
+        modelo: job.modelo,
+        anio: job.anio,
+        placa: job.placa,
+        kilometraje: job.kilometraje,
+        nivelCombustible: job.nivelCombustible,
+        fotoTablero: job.fotoTablero,
+        problema: job.problema,
+        diagnosticoMecanico: job.diagnosticoMecanico,
+        diagnosticoImagenes: job.diagnosticoImagenes,
+        descripcionTrabajo: job.descripcionTrabajo,
+        imagenesTerminado: job.imagenesTerminado,
+        clienteNombre: job.clienteNombre,
+        estado: job.estado,
+        fechaCita: job.fechaCita,
+        mecanicosAsignados: job.mecanicosAsignados,
+        createdAt: job.createdAt,
+        logs: job.logs,
+        partNeeds: (job.partNeeds || []).map((pn) => ({
+          id: pn.id,
+          nombre: pn.nombre,
+          cantidad: pn.cantidad,
+          esInsumo: pn.esInsumo,
+          yaUsado: pn.yaUsado,
+          inventoryItemId: pn.inventoryItemId,
+        })),
+      }));
+    }
+
+    return jobs;
   }
 
   async findJobById(workshopId: string, jobId: string, role?: string, userId?: string) {
@@ -389,12 +433,17 @@ export class WorkshopsService implements OnModuleInit {
         anio: job.anio,
         placa: job.placa,
         kilometraje: job.kilometraje,
+        nivelCombustible: job.nivelCombustible,
+        fotoTablero: job.fotoTablero,
         problema: job.problema,
+        diagnosticoMecanico: job.diagnosticoMecanico,
+        diagnosticoImagenes: job.diagnosticoImagenes,
+        descripcionTrabajo: job.descripcionTrabajo,
+        imagenesTerminado: job.imagenesTerminado,
+        clienteNombre: job.clienteNombre,
         estado: job.estado,
         createdAt: job.createdAt,
         mecanicosAsignados,
-        // Fotos del arreglo: el mecánico las sube y las administra desde "Trabajando"
-        imagenesTerminado: job.imagenesTerminado,
         logs: job.logs,
         checkpoints: job.checkpoints,
         partNeeds: (job.partNeeds || []).map((pn) => ({
@@ -404,7 +453,15 @@ export class WorkshopsService implements OnModuleInit {
           esInsumo: pn.esInsumo,
           yaUsado: pn.yaUsado,
           inventoryItemId: pn.inventoryItemId,
-          inventoryItem: pn.inventoryItem,
+          inventoryItem: pn.inventoryItem
+            ? {
+                id: pn.inventoryItem.id,
+                nombre: pn.inventoryItem.nombre,
+                stock: pn.inventoryItem.stock,
+                unidad: pn.inventoryItem.unidad,
+                categoria: pn.inventoryItem.categoria,
+              }
+            : null,
         })),
         clientWorkshopOnly: true,
       };
@@ -534,21 +591,29 @@ export class WorkshopsService implements OnModuleInit {
       data.fechaPagoHoras = fecha;
     }
 
-    // El mecánico solo puede subir/administrar las fotos del arreglo
+    // El mecánico edita solo campos de su etapa:
+    // - CHECK_INICIAL: diagnosticoMecanico
+    // - TRABAJANDO: descripcionTrabajo, diagnosticoImagenes (3), imagenesTerminado (3)
     if (actor?.role === MECHANIC_ROLE) {
+      const allowedKeys =
+        job.estado === 'CHECK_INICIAL'
+          ? ['diagnosticoMecanico']
+          : job.estado === 'TRABAJANDO'
+            ? ['descripcionTrabajo', 'diagnosticoImagenes', 'imagenesTerminado']
+            : [];
       const extra = Object.keys(data).filter(
-        (k) => data[k] !== undefined && k !== 'imagenesTerminado',
+        (k) => data[k] !== undefined && !allowedKeys.includes(k),
       );
       if (extra.length > 0) {
         throw new ForbiddenException(
-          'Un mecánico solo puede actualizar las fotos del arreglo',
+          'Un mecánico solo puede actualizar la descripción o las fotos de su etapa actual',
         );
       }
     }
 
-    // Máximo 5 fotos por etapa
+    // Límite de fotos: 3 del problema (diagnosticoImagenes) y 3 solucionado (imagenesTerminado); 5 en ingreso
     if (Array.isArray(data.imagenesTerminado)) {
-      data.imagenesTerminado = (data.imagenesTerminado as string[]).slice(0, MAX_JOB_PHOTOS);
+      data.imagenesTerminado = (data.imagenesTerminado as string[]).slice(0, MAX_WORK_EVIDENCE_PHOTOS);
     }
     if (Array.isArray(data.imagenes)) {
       data.imagenes = (data.imagenes as string[]).slice(0, MAX_JOB_PHOTOS);
@@ -557,7 +622,7 @@ export class WorkshopsService implements OnModuleInit {
       data.imagenesIngreso = (data.imagenesIngreso as string[]).slice(0, MAX_JOB_PHOTOS);
     }
     if (Array.isArray(data.diagnosticoImagenes)) {
-      data.diagnosticoImagenes = (data.diagnosticoImagenes as string[]).slice(0, MAX_JOB_PHOTOS);
+      data.diagnosticoImagenes = (data.diagnosticoImagenes as string[]).slice(0, MAX_WORK_EVIDENCE_PHOTOS);
     }
 
     // Si se modifica o registra el nivel de combustible, registrar quién y cuándo
@@ -584,11 +649,6 @@ export class WorkshopsService implements OnModuleInit {
       userType: string;
     },
   ) {
-    if (signer.userRole === MECHANIC_ROLE) {
-      throw new ForbiddenException(
-        'Un mecánico no puede cambiar el estado del trabajo',
-      );
-    }
     const job = await this.prisma.workshopJob.findUnique({
       where: { id: jobId },
     });
@@ -599,7 +659,25 @@ export class WorkshopsService implements OnModuleInit {
       );
     }
 
-    // Del ingreso al check inicial: primero hay que registrar el kilometraje y el combustible
+    // El mecánico asignado puede avanzar:
+    // - CHECK_INICIAL → COTIZACION (al terminar el check inicial)
+    // - TRABAJANDO → TERMINADO (al terminar la reparación)
+    if (signer.userRole === MECHANIC_ROLE) {
+      const mechanicCanAdvance =
+        (job.estado === 'CHECK_INICIAL' && dto.estado === 'COTIZACION') ||
+        (job.estado === 'TRABAJANDO' && dto.estado === 'TERMINADO');
+      if (!mechanicCanAdvance) {
+        throw new ForbiddenException(
+          'Como mecánico solo puedes avanzar de Check Inicial a Cotización o de Trabajando a Revisión.',
+        );
+      }
+      const asignados = (job.mecanicosAsignados as any[]) || [];
+      if (!asignados.some((w) => w.userId === signer.userId)) {
+        throw new ForbiddenException('No estás asignado a este vehículo');
+      }
+    }
+
+    // Etapa 1 (Inicial → Check): requiere kilometraje, combustible y mecánico asignado
     if (job.estado === 'INGRESANDO' && dto.estado === 'CHECK_INICIAL') {
       if (!job.kilometraje) {
         throw new BadRequestException(
@@ -611,13 +689,24 @@ export class WorkshopsService implements OnModuleInit {
           'Primero registra el nivel de combustible del vehículo',
         );
       }
+      const asignados = (job.mecanicosAsignados as any[]) || [];
+      if (asignados.length === 0) {
+        throw new BadRequestException(
+          'Primero asigna un mecánico responsable al vehículo antes de pasar a Check',
+        );
+      }
     }
 
-    // La aprobación del cliente es OPCIONAL: nunca bloquea el avance del flujo
-    // (el cliente verifica al ingresar; se puede preguntar aparte por trabajo extra).
+    // Etapa 3 (Cotización → Trabajando): requiere confirmación de cotización por el cliente / viñeta del Jefe Mecánico
+    if (job.estado === 'COTIZACION' && dto.estado === 'TRABAJANDO') {
+      if (!job.cotizacionConfirmada && job.autorizacionEstado !== 'APROBADO') {
+        throw new BadRequestException(
+          'Marca la viñeta de "Cotización confirmada por el cliente" antes de pasar a Trabajando.',
+        );
+      }
+    }
 
-    // Transiciones válidas: avanzar una etapa (cualquier rol autorizado),
-    // retroceder una etapa o reabrir desde FINALIZADO (solo administrador).
+    // Transiciones válidas: avanzar una etapa, retroceder o reabrir (solo admin).
     const curIdx = STATUS_FLOW.indexOf(job.estado);
     const toIdx = STATUS_FLOW.indexOf(dto.estado);
     const isForward = curIdx !== -1 && toIdx === curIdx + 1;
@@ -637,6 +726,9 @@ export class WorkshopsService implements OnModuleInit {
     }
 
     const data: any = { estado: dto.estado };
+    if (isReopen) {
+      data.archivedFromCrm = false;
+    }
     const observaciones =
       isBackward || isReopen
         ? `Retroceso de etapa${dto.observaciones ? `: ${dto.observaciones}` : ''}`
@@ -655,6 +747,13 @@ export class WorkshopsService implements OnModuleInit {
         },
       }),
     ]);
+
+    // Al llegar a FINALIZADO, guardar automáticamente el PDF Bento y trazabilidad en el historial universal por placa
+    if (dto.estado === 'FINALIZADO') {
+      await this.saveVehicleHistorySnapshot(workshopId, jobId).catch((err) =>
+        console.warn('[vehicle-history] Error guardando snapshot al finalizar:', err?.message || err),
+      );
+    }
 
     return updatedJob;
   }
@@ -913,6 +1012,37 @@ export class WorkshopsService implements OnModuleInit {
         where: { id: partNeed.inventoryItemId },
         data: { stock: { decrement: partNeed.cantidad } },
       }),
+      this.prisma.inventoryMovement.create({
+        data: {
+          inventoryItemId: item.id,
+          workshopId,
+          tipo: 'SALIDA_ORDEN',
+          cantidad: partNeed.cantidad,
+          stockAnterior: item.stock,
+          stockNuevo: item.stock - partNeed.cantidad,
+          jobId,
+          usuarioId: actor?.userId || 'sistema',
+          usuarioNombre: actor?.userName || 'Jefe de Taller',
+          motivo: `Verificado/usado en orden ${job.marca} ${job.modelo} (${job.placa || 'Sin placa'})`,
+        },
+      }),
+      this.prisma.workshopMaterialRequest.updateMany({
+        where: {
+          jobId,
+          inventoryItemId: partNeed.inventoryItemId,
+          estado: { in: ['PENDIENTE', 'APROBADA'] },
+        },
+        data: {
+          estado: 'ENTREGADA',
+          cantidadEntregada: partNeed.cantidad,
+          aprobadoPorId: actor?.userId,
+          aprobadoPor: actor?.userName || 'Jefe de Taller',
+          aprobadoEn: new Date(),
+          entregadoPorId: actor?.userId,
+          entregadoPor: actor?.userName || 'Jefe de Taller',
+          entregadoEn: new Date(),
+        },
+      }),
     ]);
 
     return updated;
@@ -959,43 +1089,47 @@ export class WorkshopsService implements OnModuleInit {
       throw new BadRequestException('El usuario no es un mecánico del taller');
     }
 
-    // La aprobación del cliente es OPCIONAL y nunca bloquea el inicio del trabajo.
+    if (job.estado !== 'TRABAJANDO') {
+      throw new BadRequestException(
+        'El trabajo de taller se inicia cuando el vehículo está en etapa Trabajando.',
+      );
+    }
 
     const worklogs = (job.mecanicosAsignados as any[]) || [];
-    const active = worklogs.find((w) => w.userId === userId && !w.fin);
+    const active = worklogs.find((w) => w.userId === userId && w.inicio && !w.fin);
     if (active)
       throw new BadRequestException('El mecánico ya tiene el trabajo iniciado');
 
     const inicio = new Date();
-    const entry = {
-      key: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      userId,
-      nombre: mechanic.name,
-      inicio: inicio.toISOString(),
-      fin: null,
-      horasReales: null,
-      iniciadoPor: actor.name || actor.id,
-      tarifaHora: mechanic.tarifaHora != null ? Number(mechanic.tarifaHora) : null,
-    };
+    const pendingEntry = worklogs.find((w) => w.userId === userId && !w.inicio);
+    const updatedWorklogs = pendingEntry
+      ? worklogs.map((w) =>
+          w.key === pendingEntry.key
+            ? {
+                ...w,
+                inicio: inicio.toISOString(),
+                iniciadoPor: actor.name || actor.id,
+                tarifaHora: mechanic.tarifaHora != null ? Number(mechanic.tarifaHora) : w.tarifaHora ?? null,
+              }
+            : w,
+        )
+      : [
+          ...worklogs,
+          {
+            key: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            userId,
+            nombre: mechanic.name,
+            inicio: inicio.toISOString(),
+            fin: null,
+            horasReales: null,
+            iniciadoPor: actor.name || actor.id,
+            tarifaHora: mechanic.tarifaHora != null ? Number(mechanic.tarifaHora) : null,
+          },
+        ];
 
     const updateData: any = {
-      mecanicosAsignados: [...worklogs, entry],
+      mecanicosAsignados: updatedWorklogs,
     };
-
-    // Si aún estaba en CHECK_INICIAL o INGRESANDO, avanza automáticamente a TRABAJANDO
-    if (job.estado === 'CHECK_INICIAL' || job.estado === 'INGRESANDO') {
-      updateData.estado = 'TRABAJANDO';
-      await this.prisma.workshopJobLog.create({
-        data: {
-          jobId,
-          estado: 'TRABAJANDO',
-          observaciones: `Trabajo iniciado por ${mechanic.name} (Asignado por: ${actor.name || actor.id})`,
-          firmaUsuarioId: actor.id,
-          firmaUsuarioNombre: actor.name,
-          firmaUsuarioRol: actor.role || 'SUPERVISOR',
-        },
-      });
-    }
 
     const updated = await this.prisma.workshopJob.update({
       where: { id: jobId },
@@ -1177,15 +1311,22 @@ export class WorkshopsService implements OnModuleInit {
       return {
         id: pn.id,
         fecha: pn.yaUsadoEn,
+        yaUsadoEn: pn.yaUsadoEn,
+        nombre: pn.nombre,
         pieza: pn.nombre,
         cantidad: pn.cantidad,
         movimiento: 'SALIDA',
         jobId: pn.jobId,
+        marca: job?.marca,
+        modelo: job?.modelo,
+        placa: job?.placa,
         vehiculo: job
           ? `${job.marca} ${job.modelo}${job.placa ? ` (${job.placa})` : ''}`
           : pn.jobId,
         cliente: job?.clienteNombre,
+        clienteNombre: job?.clienteNombre,
         mecanico: pn.usadoPorNombre || '-',
+        usadoPorNombre: pn.usadoPorNombre || '-',
         precioUnitario: pn.precioUnitario,
       };
     });
@@ -1195,13 +1336,26 @@ export class WorkshopsService implements OnModuleInit {
   // INVENTORY
   // ─────────────────────────────────────────────
 
-  async findInventory(workshopId: string, categoria?: string) {
+  async findInventory(workshopId: string, categoria?: string, role?: string) {
     const where: any = { workshopId, estado: 'ACTIVE' };
     if (categoria) where.categoria = categoria;
-    return this.prisma.inventoryItem.findMany({
+    const items = await this.prisma.inventoryItem.findMany({
       where,
       orderBy: { createdAt: 'desc' },
     });
+    if (role === MECHANIC_ROLE) {
+      return items.map((item) => ({
+        id: item.id,
+        sku: item.sku,
+        nombre: item.nombre,
+        descripcion: item.descripcion,
+        categoria: item.categoria,
+        stock: item.stock,
+        unidad: item.unidad,
+        estado: item.estado,
+      }));
+    }
+    return items;
   }
 
   async createInventoryItem(workshopId: string, dto: any) {
@@ -1619,7 +1773,7 @@ export class WorkshopsService implements OnModuleInit {
   }
 
   // ─────────────────────────────────────────────
-  // REPORT GENERATION (HTML)
+  // REPORT GENERATION (BENTO PDF HTML)
   // ─────────────────────────────────────────────
 
   async generateJobReport(workshopId: string, jobId: string, role?: string): Promise<string> {
@@ -1635,6 +1789,13 @@ export class WorkshopsService implements OnModuleInit {
     if (!job) throw new NotFoundException('Vehículo no encontrado');
     if (job.workshopId !== workshopId)
       throw new ForbiddenException('Sin permiso');
+
+    const esc = (v: any) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
 
     const accent = (job.workshop.colorPrimario as string) || '#10b981';
 
@@ -1652,19 +1813,20 @@ export class WorkshopsService implements OnModuleInit {
         const lineTotal = unit != null ? unit * pn.cantidad : null;
         return `
       <tr>
-        <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;">${pn.nombre}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:center;font-size:14px;">${pn.cantidad}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;">${pn.esInsumo ? 'Insumo' : 'Repuesto'}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-size:14px;">${unit != null ? `$${unit.toFixed(2)}` : '-'}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-size:14px;font-weight:600;">${lineTotal != null ? `$${lineTotal.toFixed(2)}` : '-'}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:center;font-size:14px;">${pn.yaUsado ? '✅' : '⏳'}</td>
+        <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#0f172a;font-weight:500;">${esc(pn.nombre)}</td>
+        <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:center;font-size:12px;color:#334155;">${pn.cantidad}</td>
+        <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:11px;color:#64748b;">
+          <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:${pn.esInsumo ? '#f3e8ff' : '#eff6ff'};color:${pn.esInsumo ? '#7e22ce' : '#1d4ed8'};font-weight:600;font-size:10px;">
+            ${pn.esInsumo ? 'Insumo' : 'Repuesto'}
+          </span>
+        </td>
+        <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-size:12px;font-family:ui-monospace,monospace;color:#334155;">${unit != null ? `$${unit.toFixed(2)}` : '—'}</td>
+        <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-size:12px;font-family:ui-monospace,monospace;font-weight:700;color:#0f172a;">${lineTotal != null ? `$${lineTotal.toFixed(2)}` : '—'}</td>
       </tr>
     `;
       })
       .join('');
 
-    // Mano de obra: monto FIJO definido por el taller (precioManoObra).
-    // Nunca se calcula por horas ni se muestran datos internos de los mecánicos.
     const totalManoObra = Number(job.precioManoObra) || 0;
 
     const tipoTrabajo = job.tipoTrabajo as any;
@@ -1679,7 +1841,7 @@ export class WorkshopsService implements OnModuleInit {
     const tipoTrabajoBadgesHtml = tipoTrabajoEtiquetas
       .map(
         (t) => `
-      <span style="display:inline-block;padding:5px 14px;border-radius:9999px;background:#fef3c7;border:1px solid #f59e0b;font-size:13px;font-weight:600;color:#92400e;margin:0 6px 6px 0;">${t}</span>
+      <span style="display:inline-block;padding:3px 10px;border-radius:999px;background:#fef3c7;border:1px solid #fcd34d;font-size:11px;font-weight:600;color:#92400e;margin:0 4px 4px 0;">${esc(t)}</span>
     `,
       )
       .join('');
@@ -1689,8 +1851,8 @@ export class WorkshopsService implements OnModuleInit {
       .map(
         (s) => `
       <tr>
-        <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;">${s.nombre || '-'}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-size:14px;">$${(Number(s.precio) || 0).toFixed(2)}</td>
+        <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#0f172a;">${esc(s.nombre || '-')}</td>
+        <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-size:12px;font-family:ui-monospace,monospace;font-weight:600;color:#0f172a;">$${(Number(s.precio) || 0).toFixed(2)}</td>
       </tr>
     `,
       )
@@ -1713,25 +1875,40 @@ export class WorkshopsService implements OnModuleInit {
     const filasServicioYHorasHtml =
       pdfModoServicioHoras === 'COMBINADO'
         ? `<tr>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;">Servicio y horas de trabajo</td>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-size:14px;">${totalServicioYHoras > 0 ? `$${totalServicioYHoras.toFixed(2)}` : '-'}</td>
+                <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#334155;">Servicio y horas de trabajo</td>
+                <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-size:12px;font-family:ui-monospace,monospace;font-weight:600;">${totalServicioYHoras > 0 ? `$${totalServicioYHoras.toFixed(2)}` : '—'}</td>
               </tr>`
         : `<tr>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;">${servicios.length ? `Valor del servicio (${servicios.length})` : 'Valor del servicio'}</td>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-size:14px;">${totalServicios > 0 ? `$${totalServicios.toFixed(2)}` : '-'}</td>
+                <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#334155;">${servicios.length ? `Valor del servicio (${servicios.length})` : 'Valor del servicio'}</td>
+                <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-size:12px;font-family:ui-monospace,monospace;font-weight:600;">${totalServicios > 0 ? `$${totalServicios.toFixed(2)}` : '—'}</td>
               </tr>
               <tr>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;">Horas de trabajo (Mano de obra)</td>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-size:14px;">${totalManoObra > 0 ? `$${totalManoObra.toFixed(2)}` : '-'}</td>
+                <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#334155;">Horas de trabajo (Mano de obra)</td>
+                <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-size:12px;font-family:ui-monospace,monospace;font-weight:600;">${totalManoObra > 0 ? `$${totalManoObra.toFixed(2)}` : '—'}</td>
               </tr>`;
+
+    const STAGE_LABELS: Record<string, string> = {
+      INGRESANDO: 'Inicial',
+      CHECK_INICIAL: 'Check Inicial',
+      COTIZACION: 'Cotización',
+      TRABAJANDO: 'Trabajando',
+      TERMINADO: 'Revisión',
+      FINALIZADO: 'Finalizado',
+    };
 
     const logs = (job.logs || [])
       .map(
         (log) => `
-      <div style="margin-bottom:12px;padding-left:20px;border-left:3px solid ${accent};">
-        <strong style="font-size:14px;color:${accent};">${log.estado}</strong>
-        <span style="font-size:12px;color:#9ca3af;margin-left:8px;">${new Date(log.createdAt).toLocaleString('es-VE')}</span>
-        ${log.observaciones ? `<p style="font-size:13px;color:#6b7280;margin:4px 0 0 0;">${log.observaciones}</p>` : ''}
+      <div style="display:flex;gap:10px;align-items:flex-start;padding:7px 10px;background:#f8fafc;border-radius:10px;border:1px solid #e2e8f0;margin-bottom:6px;">
+        <span style="width:8px;height:8px;border-radius:999px;background:${accent};margin-top:5px;flex-shrink:0;"></span>
+        <div style="flex:1;min-width:0;">
+          <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+            <strong style="font-size:11px;color:#0f172a;text-transform:uppercase;letter-spacing:0.04em;">${esc(STAGE_LABELS[log.estado] || log.estado)}</strong>
+            <span style="font-size:10px;color:#64748b;">${new Date(log.createdAt).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span>
+          </div>
+          ${log.firmaUsuarioNombre ? `<p style="font-size:10px;color:#475569;margin:2px 0 0 0;">Responsable: <strong>${esc(log.firmaUsuarioNombre)}</strong>${log.firmaUsuarioRol ? ` (${esc(log.firmaUsuarioRol)})` : ''}</p>` : ''}
+          ${log.observaciones ? `<p style="font-size:11px;color:#64748b;margin:2px 0 0 0;">${esc(log.observaciones)}</p>` : ''}
+        </div>
       </div>
     `,
       )
@@ -1760,7 +1937,7 @@ export class WorkshopsService implements OnModuleInit {
       Promise.all(
         ((urls || []) as string[]).map(async (url) => {
           const src = await embedReportImage(url);
-          return `<img src="${src}" style="width:150px;height:150px;object-fit:cover;border-radius:8px;border:1px solid #e5e7eb;" />`;
+          return `<img src="${src}" style="width:100%;height:110px;object-fit:cover;border-radius:10px;border:1px solid #e2e8f0;" />`;
         }),
       );
 
@@ -1787,7 +1964,7 @@ export class WorkshopsService implements OnModuleInit {
 
     const logoSrc = await embedLogo();
     const logoHtml = logoSrc
-      ? `<img src="${logoSrc}" alt="Logo" style="width:64px;height:64px;object-fit:contain;border-radius:10px;" />`
+      ? `<img src="${logoSrc}" alt="Logo" style="width:56px;height:56px;object-fit:contain;border-radius:12px;border:1px solid #e2e8f0;background:#fff;padding:4px;" />`
       : '';
 
     const embedFotoTablero = async (): Promise<string> => {
@@ -1808,7 +1985,6 @@ export class WorkshopsService implements OnModuleInit {
       await renderImages(job.imagenesIngreso)
     ).join('');
 
-    // Cálculos económicos con descuento e IVA
     const subtotal = totalCostos;
     let descuentoMonto = 0;
     if (job.descuentoTipo === 'PORCENTAJE') {
@@ -1822,216 +1998,640 @@ export class WorkshopsService implements OnModuleInit {
       : 0;
     const totalFinalUsd = baseImponible + ivaMonto;
 
-    // Tipo de cambio oficial de venta (BOB)
+    // Tipo de cambio oficial BCB (Banco Central de Bolivia)
     const rateInfo = await this.exchangeRateService.getLatestRate();
-    const rateVenta = Number(job.tipoCambioAplicado) || rateInfo.venta;
-    const totalFinalBob = Math.round(totalFinalUsd * rateVenta * 100) / 100;
+    const rateBcb = Number(job.tipoCambioAplicado) || rateInfo.oficial || 6.96;
+    const totalFinalBob = Math.round(totalFinalUsd * rateBcb * 100) / 100;
+
+    const mecanicosNombres = ((job.mecanicosAsignados as any[]) || [])
+      .map((m) => m.nombre)
+      .filter(Boolean);
+
+    const fuelSteps = ['EMPTY', '1/4', '1/2', '3/4', 'FULL'];
+    const fuelIdx = job.nivelCombustible ? fuelSteps.indexOf(job.nivelCombustible) : -1;
+    const fuelPills = fuelSteps
+      .map((f, idx) => {
+        const active = idx === fuelIdx;
+        return `<span style="padding:2px 7px;border-radius:6px;font-size:10px;font-weight:700;${
+          active
+            ? `background:${accent};color:#ffffff;`
+            : 'background:#f1f5f9;color:#64748b;'
+        }">${f === 'EMPTY' ? 'E' : f === 'FULL' ? 'F' : f}</span>`;
+      })
+      .join('');
 
     const html = `
     <!DOCTYPE html>
     <html>
-    <head><meta charset="utf-8"><title>Reporte - ${job.marca} ${job.modelo}</title>
-    <style>
-      @media print {
-        body { margin: 0; }
-        .seccion { page-break-inside: avoid; break-inside: avoid; }
-        h1, h2, h3 { page-break-after: avoid; break-after: avoid; }
-        img { page-break-inside: avoid; break-inside: avoid; }
-        tr { page-break-inside: avoid; break-inside: avoid; }
-      }
-    </style>
+    <head>
+      <meta charset="utf-8">
+      <title>Reporte Bento - ${esc(job.marca)} ${esc(job.modelo)} ${esc(job.placa || '')}</title>
+      <style>
+        * { box-sizing: border-box; }
+        body {
+          font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+          margin: 0;
+          padding: 24px;
+          background: #f8fafc;
+          color: #0f172a;
+          -webkit-print-color-adjust: exact;
+          print-color-adjust: exact;
+        }
+        .bento-wrap { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+        .bento-row { display: grid; grid-template-columns: repeat(12, 1fr); gap: 12px; }
+        .card {
+          background: #ffffff;
+          border: 1px solid #e2e8f0;
+          border-radius: 16px;
+          padding: 16px;
+          page-break-inside: avoid;
+          break-inside: avoid;
+        }
+        .card-muted { background: #f8fafc; }
+        .kicker { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b; margin: 0 0 8px 0; }
+        .col-12 { grid-column: span 12; }
+        .col-8 { grid-column: span 8; }
+        .col-7 { grid-column: span 7; }
+        .col-6 { grid-column: span 6; }
+        .col-5 { grid-column: span 5; }
+        .col-4 { grid-column: span 4; }
+        .photo-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+        @media (max-width: 680px) {
+          .col-8, .col-7, .col-6, .col-5, .col-4 { grid-column: span 12; }
+        }
+        @media print {
+          @page { size: A4; margin: 10mm; }
+          body { padding: 0; background: #ffffff; }
+          .card { box-shadow: none; }
+        }
+      </style>
     </head>
-    <body style="font-family:system-ui,-apple-system,sans-serif;margin:0;padding:40px;color:#1f2937;">
-      <div style="max-width:800px;margin:0 auto;">
-        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid ${accent};padding-bottom:16px;margin-bottom:24px;">
-          <div style="display:flex;align-items:center;gap:14px;">
+    <body>
+      <div class="bento-wrap">
+        <!-- HEADER BENTO -->
+        <div class="card" style="border-top: 4px solid ${accent}; display:flex; justify-content:space-between; align-items:center; gap:16px; flex-wrap:wrap;">
+          <div style="display:flex; align-items:center; gap:14px;">
             ${logoHtml}
             <div>
-              <h1 style="font-size:24px;font-weight:800;margin:0;color:#111827;">${job.workshop.nombre}</h1>
-              <p style="font-size:13px;color:#6b7280;margin:4px 0 0 0;">${job.workshop.direccion} | ${job.workshop.telefono}</p>
+              <h1 style="font-size:20px; font-weight:800; margin:0; color:#0f172a;">${esc(job.workshop.nombre)}</h1>
+              <p style="font-size:12px; color:#64748b; margin:3px 0 0 0;">${esc(job.workshop.direccion)} · Tel: ${esc(job.workshop.telefono)}</p>
             </div>
           </div>
           <div style="text-align:right;">
-            <p style="font-size:11px;color:#9ca3af;margin:0;">REPORTE DE SERVICIO</p>
-            <p style="font-size:12px;color:#6b7280;margin:4px 0 0 0;">${new Date(job.createdAt).toLocaleDateString('es-VE', { day: '2-digit', month: 'long', year: 'numeric' })}</p>
+            <span style="display:inline-block; padding:4px 10px; border-radius:999px; background:${accent}18; color:${accent}; font-size:10px; font-weight:800; letter-spacing:0.06em; text-transform:uppercase;">
+              ${esc(STAGE_LABELS[job.estado] || job.estado)}
+            </span>
+            <p style="font-size:11px; color:#64748b; margin:6px 0 0 0;">
+              Ingreso: ${new Date(job.createdAt).toLocaleDateString('es-BO', { day: '2-digit', month: 'short', year: 'numeric' })}
+            </p>
+            ${job.placa ? `<p style="font-size:13px; font-weight:800; font-family:ui-monospace,monospace; color:#0f172a; margin:3px 0 0 0;">PLACA: ${esc(job.placa)}</p>` : ''}
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:24px;">
-          <div style="padding:16px;background:#f9fafb;border-radius:12px;border:1px solid #e5e7eb;">
-            <h3 style="font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;margin:0 0 8px 0;">Vehículo</h3>
-            <p style="font-size:18px;font-weight:700;margin:0;">${job.marca} ${job.modelo} ${job.anio}</p>
-            ${job.placa ? `<p style="font-size:14px;color:#6b7280;margin:4px 0 0 0;">Placa: ${job.placa}</p>` : ''}
-            ${job.kilometraje ? `<p style="font-size:14px;color:#6b7280;margin:4px 0 0 0;">Kilometraje: ${job.kilometraje.toLocaleString()} km</p>` : ''}
-            <p style="font-size:14px;margin:4px 0 0 0;"><strong style="color:#374151;">Combustible:</strong> ${job.nivelCombustible ? `<span style="font-weight:700;color:${accent};">${job.nivelCombustible}</span> (Registrado por: ${job.combustibleRegistradoPor || 'Recepción'})` : 'No registrado'}</p>
-            <p style="font-size:14px;margin:4px 0 0 0;"><strong style="color:#374151;">Ingreso:</strong> ${job.origen === 'COTIZACION' ? 'Vía cotización aceptada' : 'Directo al taller'}</p>
-            ${job.fechaCita ? `<p style="font-size:14px;color:#6b7280;margin:4px 0 0 0;">Cita: ${new Date(job.fechaCita).toLocaleString('es-BO', { timeZone: 'America/La_Paz', day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}</p>` : ''}
-            ${fotoTableroSrc ? `<div style="margin-top:10px;"><p style="font-size:11px;color:#6b7280;margin:0 0 4px 0;">Evidencia Odómetro / Tablero:</p><img src="${fotoTableroSrc}" style="width:140px;height:90px;object-fit:cover;border-radius:8px;border:1px solid #e5e7eb;" /></div>` : ''}
+        <!-- ROW 1: VEHÍCULO + CLIENTE + RESUMEN ECONÓMICO HERO -->
+        <div class="bento-row">
+          <div class="card col-5">
+            <p class="kicker">Vehículo e Ingreso</p>
+            <h2 style="font-size:17px; font-weight:800; margin:0; color:#0f172a;">${esc(job.marca)} ${esc(job.modelo)} <span style="font-weight:500;color:#64748b;">${job.anio}</span></h2>
+            <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
+              ${job.placa ? `<span style="padding:3px 8px;background:#f1f5f9;border-radius:6px;font-size:11px;font-family:ui-monospace,monospace;font-weight:700;">${esc(job.placa)}</span>` : ''}
+              ${job.kilometraje ? `<span style="padding:3px 8px;background:#f1f5f9;border-radius:6px;font-size:11px;font-family:ui-monospace,monospace;">${job.kilometraje.toLocaleString()} km</span>` : ''}
+              <span style="padding:3px 8px;background:#f1f5f9;border-radius:6px;font-size:11px;">${job.origen === 'COTIZACION' ? 'Cotización' : 'Ingreso Directo'}</span>
+            </div>
+            <div style="margin-top:10px;">
+              <p style="font-size:10px;font-weight:700;color:#64748b;margin:0 0 4px 0;text-transform:uppercase;">Combustible al ingreso</p>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">${fuelPills}</div>
+            </div>
+            ${fotoTableroSrc ? `<div style="margin-top:10px;"><p style="font-size:10px;color:#64748b;margin:0 0 4px 0;">Foto del panel / odómetro:</p><img src="${fotoTableroSrc}" style="width:100%;max-height:90px;object-fit:cover;border-radius:10px;border:1px solid #e2e8f0;" /></div>` : ''}
           </div>
-          <div style="padding:16px;background:#f9fafb;border-radius:12px;border:1px solid #e5e7eb;">
-            <h3 style="font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;margin:0 0 8px 0;">Cliente</h3>
-            <p style="font-size:16px;font-weight:600;margin:0;">${job.clienteNombre}</p>
-            ${job.clienteTelefono ? `<p style="font-size:14px;color:#6b7280;margin:4px 0 0 0;">${job.clienteTelefono}</p>` : ''}
-            <p style="font-size:13px;color:#6b7280;margin:8px 0 0 0;"><strong>Autorización:</strong> ${job.autorizacionEstado === 'APROBADO' ? '<span style="color:#059669;font-weight:700;">Aprobado por el cliente</span>' : 'Directa'}</p>
+
+          <div class="card col-3" style="grid-column: span 3;">
+            <p class="kicker">Cliente & Equipo</p>
+            <p style="font-size:14px; font-weight:700; margin:0; color:#0f172a;">${esc(job.clienteNombre)}</p>
+            ${job.clienteTelefono ? `<p style="font-size:12px; color:#64748b; margin:3px 0 0 0;">${esc(job.clienteTelefono)}</p>` : ''}
+            <div style="margin-top:10px;padding-top:10px;border-top:1px solid #f1f5f9;">
+              <p style="font-size:10px;font-weight:700;color:#64748b;margin:0 0 3px 0;text-transform:uppercase;">Autorización</p>
+              <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;${
+                job.cotizacionConfirmada || job.autorizacionEstado === 'APROBADO'
+                  ? 'background:#dcfce7;color:#166534;'
+                  : 'background:#f1f5f9;color:#475569;'
+              }">
+                ${job.cotizacionConfirmada || job.autorizacionEstado === 'APROBADO' ? 'Confirmada por cliente' : 'Directa'}
+              </span>
+            </div>
+            ${
+              mecanicosNombres.length > 0
+                ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid #f1f5f9;">
+                     <p style="font-size:10px;font-weight:700;color:#64748b;margin:0 0 3px 0;text-transform:uppercase;">Mecánicos</p>
+                     <p style="font-size:11px;color:#334155;margin:0;">${esc(mecanicosNombres.join(', '))}</p>
+                   </div>`
+                : ''
+            }
+          </div>
+
+          <div class="card col-4" style="background:linear-gradient(135deg, ${accent}14 0%, #ffffff 100%); border-color:${accent}40; display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <p class="kicker" style="color:${accent};">Total a Pagar (BCB)</p>
+              <p style="font-size:26px; font-weight:900; margin:0; color:#0f172a; line-height:1.1;">$${totalFinalUsd.toFixed(2)} <span style="font-size:12px;font-weight:700;color:#64748b;">USD</span></p>
+              <p style="font-size:18px; font-weight:800; margin:4px 0 0 0; color:#059669;">Bs. ${totalFinalBob.toFixed(2)}</p>
+              <p style="font-size:10px; color:#64748b; margin:4px 0 0 0;">Tipo de cambio oficial BCB: <strong>${rateBcb.toFixed(2)} Bs/USD</strong></p>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:12px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:11px;">
+              <div><span style="color:#64748b;">Serv.+MO:</span> <strong>$${(totalServicios + totalManoObra).toFixed(2)}</strong></div>
+              <div style="text-align:right;"><span style="color:#64748b;">Piezas:</span> <strong>$${totalRepuestos.toFixed(2)}</strong></div>
+            </div>
           </div>
         </div>
 
-        <div class="seccion" style="padding:16px;background:#fef3c7;border-radius:12px;border:1px solid #f59e0b;margin-bottom:24px;">
-          <h3 style="font-size:12px;font-weight:700;color:#92400e;text-transform:uppercase;margin:0 0 8px 0;">Problema Reportado</h3>
-          <p style="font-size:14px;margin:0;">${job.problema}</p>
+        <!-- ROW 2: PROBLEMA + CHECK / DIAGNÓSTICO + TRAZABILIDAD DEL TRABAJO -->
+        <div class="bento-row">
+          <div class="card col-6" style="background:#fffbeb; border-color:#fde68a;">
+            <p class="kicker" style="color:#92400e;">Problema Reportado en Inicial</p>
+            <p style="font-size:13px; margin:0; color:#451a03; line-height:1.45;">${esc(job.problema)}</p>
+            ${tipoTrabajoBadgesHtml ? `<div style="margin-top:10px;">${tipoTrabajoBadgesHtml}</div>` : ''}
+          </div>
+          <div class="card col-6" style="background:#f0fdf4; border-color:#bbf7d0;">
+            <p class="kicker" style="color:#166534;">Check Inicial y Trabajo Realizado</p>
+            ${job.diagnosticoMecanico ? `<p style="font-size:12px; margin:0 0 8px 0; color:#14532d;"><strong>Diagnóstico Check:</strong> ${esc(job.diagnosticoMecanico)}</p>` : ''}
+            ${(job as any).descripcionTrabajo ? `<p style="font-size:12px; margin:0; color:#14532d;"><strong>Detalle del trabajo:</strong> ${esc((job as any).descripcionTrabajo)}</p>` : ''}
+            ${!job.diagnosticoMecanico && !(job as any).descripcionTrabajo ? '<p style="font-size:12px; color:#64748b; margin:0;">Sin anotaciones técnicas adicionales.</p>' : ''}
+          </div>
         </div>
 
-        ${
-          tipoTrabajoBadgesHtml
-            ? `
-        <div class="seccion" style="margin-bottom:24px;">
-          <h2 style="font-size:16px;font-weight:700;margin:0 0 12px 0;color:#111827;">Tipo de Trabajo</h2>
-          <div>${tipoTrabajoBadgesHtml}</div>
-        </div>`
-            : ''
-        }
+        <!-- ROW 3: SERVICIOS + DESGLOSE ECONÓMICO -->
+        <div class="bento-row">
+          ${
+            serviciosRows
+              ? `<div class="card col-6">
+                  <p class="kicker">Servicios Realizados</p>
+                  <table style="width:100%; border-collapse:collapse;">
+                    <thead><tr style="border-bottom:1px solid #e2e8f0;">
+                      <th style="padding:6px 10px;text-align:left;font-size:10px;color:#64748b;text-transform:uppercase;">Servicio</th>
+                      <th style="padding:6px 10px;text-align:right;font-size:10px;color:#64748b;text-transform:uppercase;">Precio</th>
+                    </tr></thead>
+                    <tbody>${serviciosRows}</tbody>
+                  </table>
+                </div>`
+              : ''
+          }
+          <div class="card ${serviciosRows ? 'col-6' : 'col-12'}">
+            <p class="kicker">Resumen Contable</p>
+            <table style="width:100%; border-collapse:collapse;">
+              <tbody>
+                ${filasServicioYHorasHtml}
+                <tr>
+                  <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#334155;">Repuestos e Insumos</td>
+                  <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-size:12px;font-family:ui-monospace,monospace;font-weight:600;">${totalRepuestos > 0 ? `$${totalRepuestos.toFixed(2)}` : '—'}</td>
+                </tr>
+                <tr style="background:#f8fafc;">
+                  <td style="padding:7px 10px;font-size:12px;font-weight:700;">Subtotal</td>
+                  <td style="padding:7px 10px;text-align:right;font-size:12px;font-family:ui-monospace,monospace;font-weight:700;">$${subtotal.toFixed(2)}</td>
+                </tr>
+                ${
+                  descuentoMonto > 0
+                    ? `<tr>
+                        <td style="padding:7px 10px;font-size:12px;color:#dc2626;">Descuento (${job.descuentoTipo === 'PORCENTAJE' ? `${job.descuentoValor}%` : 'Fijo'})</td>
+                        <td style="padding:7px 10px;text-align:right;font-size:12px;font-family:ui-monospace,monospace;color:#dc2626;">-$${descuentoMonto.toFixed(2)}</td>
+                      </tr>`
+                    : ''
+                }
+                ${
+                  job.aplicaIva
+                    ? `<tr>
+                        <td style="padding:7px 10px;font-size:12px;">IVA (${Number(job.porcentajeIva || 13)}%)</td>
+                        <td style="padding:7px 10px;text-align:right;font-size:12px;font-family:ui-monospace,monospace;">+$${ivaMonto.toFixed(2)}</td>
+                      </tr>`
+                    : `<tr>
+                        <td style="padding:5px 10px;font-size:11px;color:#94a3b8;">Tratamiento fiscal</td>
+                        <td style="padding:5px 10px;text-align:right;font-size:11px;color:#94a3b8;">Sin IVA</td>
+                      </tr>`
+                }
+                <tr style="background:${accent}14;">
+                  <td style="padding:9px 10px;font-size:13px;font-weight:800;color:${accent};">TOTAL USD</td>
+                  <td style="padding:9px 10px;text-align:right;font-size:14px;font-weight:800;font-family:ui-monospace,monospace;color:${accent};">$${totalFinalUsd.toFixed(2)}</td>
+                </tr>
+                <tr style="background:#ecfdf5;">
+                  <td style="padding:9px 10px;font-size:13px;font-weight:800;color:#065f46;">TOTAL BOB (T.C. BCB ${rateBcb.toFixed(2)})</td>
+                  <td style="padding:9px 10px;text-align:right;font-size:14px;font-weight:800;font-family:ui-monospace,monospace;color:#065f46;">Bs. ${totalFinalBob.toFixed(2)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
 
-        ${
-          job.diagnosticoMecanico || imagenesDiagnostico
-            ? `
-        <div class="seccion" style="padding:16px;background:#f0fdf4;border-radius:12px;border:1px solid #86efac;margin-bottom:24px;">
-          <h3 style="font-size:12px;font-weight:700;color:#166534;text-transform:uppercase;margin:0 0 8px 0;">Diagnóstico Mecánico</h3>
-          ${job.diagnosticoMecanico ? `<p style="font-size:14px;margin:0;color:#14532d;">${job.diagnosticoMecanico}</p>` : ''}
-          ${imagenesDiagnostico ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">${imagenesDiagnostico}</div>` : ''}
-        </div>`
-            : ''
-        }
-
-        ${
-          serviciosRows
-            ? `
-        <div style="margin-bottom:24px;">
-          <h2 style="font-size:16px;font-weight:700;margin:0 0 12px 0;color:#111827;">Trabajos Realizados</h2>
-          <table style="width:100%;border-collapse:collapse;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
-            <thead><tr style="background:#f9fafb;">
-              <th style="padding:8px 12px;text-align:left;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;">Servicio</th>
-              <th style="padding:8px 12px;text-align:right;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;">Precio</th>
-            </tr></thead>
-            <tbody>${serviciosRows}</tbody>
-          </table>
-        </div>`
-            : ''
-        }
-
+        <!-- ROW 4: PIEZAS E INSUMOS (PRECIO UNITARIO Y TOTAL) -->
         ${
           job.partNeeds && job.partNeeds.length > 0
-            ? `
-        <div style="margin-bottom:24px;">
-          <h2 style="font-size:16px;font-weight:700;margin:0 0 12px 0;color:#111827;">Piezas / Insumos Necesarios</h2>
-          <table style="width:100%;border-collapse:collapse;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
-            <thead><tr style="background:#f9fafb;">
-              <th style="padding:8px 12px;text-align:left;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;">Nombre</th>
-              <th style="padding:8px 12px;text-align:center;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;">Cantidad</th>
-              <th style="padding:8px 12px;text-align:left;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;">Tipo</th>
-              <th style="padding:8px 12px;text-align:right;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;">Precio U.</th>
-              <th style="padding:8px 12px;text-align:right;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;">Total</th>
-              <th style="padding:8px 12px;text-align:center;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;">Estado</th>
-            </tr></thead>
-            <tbody>${partNeeds}</tbody>
-          </table>
-        </div>`
+            ? `<div class="card">
+                <p class="kicker">Detalle de Repuestos e Insumos (Precio Unitario y Total)</p>
+                <table style="width:100%; border-collapse:collapse;">
+                  <thead><tr style="border-bottom:1px solid #e2e8f0;background:#f8fafc;">
+                    <th style="padding:7px 10px;text-align:left;font-size:10px;color:#64748b;text-transform:uppercase;">Pieza / Insumo</th>
+                    <th style="padding:7px 10px;text-align:center;font-size:10px;color:#64748b;text-transform:uppercase;">Cant.</th>
+                    <th style="padding:7px 10px;text-align:left;font-size:10px;color:#64748b;text-transform:uppercase;">Tipo</th>
+                    <th style="padding:7px 10px;text-align:right;font-size:10px;color:#64748b;text-transform:uppercase;">Precio U.</th>
+                    <th style="padding:7px 10px;text-align:right;font-size:10px;color:#64748b;text-transform:uppercase;">Total</th>
+                  </tr></thead>
+                  <tbody>${partNeeds}</tbody>
+                </table>
+              </div>`
             : ''
         }
 
+        <!-- ROW 5: EVIDENCIA FOTOGRÁFICA (3 DEL PROBLEMA + 3 SOLUCIONADO) -->
         ${
-          totalServicios > 0 || totalRepuestos > 0 || totalManoObra > 0
-            ? `
-        <div class="seccion" style="margin-bottom:24px;">
-          <h2 style="font-size:16px;font-weight:700;margin:0 0 12px 0;color:#111827;">Informe Económico</h2>
-          <table style="width:100%;border-collapse:collapse;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
-            <thead><tr style="background:#f9fafb;">
-              <th style="padding:8px 12px;text-align:left;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;">Concepto</th>
-              <th style="padding:8px 12px;text-align:right;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;">Monto ($ USD)</th>
-            </tr></thead>
-            <tbody>
-              ${filasServicioYHorasHtml}
-              <tr>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;">Repuestos / Insumos</td>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-size:14px;">${totalRepuestos > 0 ? `$${totalRepuestos.toFixed(2)}` : '-'}</td>
-              </tr>
-              <tr style="background:#f9fafb;">
-                <td style="padding:8px 12px;font-size:14px;font-weight:600;color:#374151;">Subtotal Bruto</td>
-                <td style="padding:8px 12px;text-align:right;font-size:14px;font-weight:600;color:#374151;">$${subtotal.toFixed(2)}</td>
-              </tr>
-              ${
-                descuentoMonto > 0
-                  ? `<tr>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;color:#dc2626;">Descuento (${job.descuentoTipo === 'PORCENTAJE' ? `${job.descuentoValor}%` : 'Fijo'})</td>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-size:14px;color:#dc2626;">-$${descuentoMonto.toFixed(2)}</td>
-              </tr>`
-                  : ''
-              }
-              ${
-                job.aplicaIva
-                  ? `<tr>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;">IVA (${Number(job.porcentajeIva || 13)}%)</td>
-                <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-size:14px;">$${ivaMonto.toFixed(2)}</td>
-              </tr>`
-                  : `<tr>
-                <td style="padding:6px 12px;font-size:12px;color:#9ca3af;">Tratamiento fiscal</td>
-                <td style="padding:6px 12px;text-align:right;font-size:12px;color:#9ca3af;">Sin IVA</td>
-              </tr>`
-              }
-              <tr style="background:#f9fafb;">
-                <td style="padding:10px 12px;font-size:16px;font-weight:800;color:${accent};">TOTAL (USD)</td>
-                <td style="padding:10px 12px;text-align:right;font-size:16px;font-weight:800;color:${accent};">$${totalFinalUsd.toFixed(2)}</td>
-              </tr>
-              <tr style="background:#ecfdf5;">
-                <td style="padding:10px 12px;font-size:15px;font-weight:800;color:#065f46;">TOTAL EN BOLIVIANOS (BOB)</td>
-                <td style="padding:10px 12px;text-align:right;font-size:15px;font-weight:800;color:#065f46;">Bs. ${totalFinalBob.toFixed(2)}</td>
-              </tr>
-            </tbody>
-          </table>
-          <p style="font-size:11px;color:#9ca3af;margin:6px 0 0 0;">* Tipo de cambio aplicado: <strong>${rateVenta} BOB/USD</strong> (Valor de venta del Dólar).</p>
-        </div>`
+          imagenesDiagnostico || imagenesTerminado || imagenesIngreso || imagenes
+            ? `<div class="bento-row">
+                ${
+                  imagenesDiagnostico
+                    ? `<div class="card ${imagenesTerminado ? 'col-6' : 'col-12'}">
+                        <p class="kicker">Fotos del Problema</p>
+                        <div class="photo-grid-3">${imagenesDiagnostico}</div>
+                      </div>`
+                    : ''
+                }
+                ${
+                  imagenesTerminado
+                    ? `<div class="card ${imagenesDiagnostico ? 'col-6' : 'col-12'}">
+                        <p class="kicker">Fotos del Problema Solucionado</p>
+                        <div class="photo-grid-3">${imagenesTerminado}</div>
+                      </div>`
+                    : ''
+                }
+                ${
+                  imagenesIngreso
+                    ? `<div class="card col-6">
+                        <p class="kicker">Fotos de Ingreso</p>
+                        <div class="photo-grid-3">${imagenesIngreso}</div>
+                      </div>`
+                    : ''
+                }
+                ${
+                  imagenes
+                    ? `<div class="card col-6">
+                        <p class="kicker">Otras Fotos del Trabajo</p>
+                        <div class="photo-grid-3">${imagenes}</div>
+                      </div>`
+                    : ''
+                }
+              </div>`
             : ''
         }
 
-        ${
-          job.conclusionesEntrega
-            ? `
-        <div class="seccion" style="padding:16px;background:#f8fafc;border-radius:12px;border:1px solid #cbd5e1;margin-bottom:24px;">
-          <h3 style="font-size:12px;font-weight:700;color:#334155;text-transform:uppercase;margin:0 0 8px 0;">Conclusiones de Observaciones</h3>
-          <p style="font-size:14px;margin:0;color:#1e293b;">${job.conclusionesEntrega}</p>
-        </div>`
-            : ''
-        }
-
-        <div class="seccion" style="margin-bottom:24px;">
-          <h2 style="font-size:16px;font-weight:700;margin:0 0 12px 0;color:#111827;">Historial de Estados</h2>
-          ${logs}
+        <!-- ROW 6: TRAZABILIDAD + CONCLUSIONES Y FIRMAS -->
+        <div class="bento-row">
+          <div class="card col-7">
+            <p class="kicker">Trazabilidad del Vehículo</p>
+            ${logs || '<p style="font-size:12px;color:#64748b;margin:0;">Sin registros de etapas.</p>'}
+          </div>
+          <div class="card col-5" style="display:flex;flex-direction:column;gap:12px;">
+            ${
+              job.conclusionesEntrega
+                ? `<div>
+                    <p class="kicker">Conclusiones y Recomendaciones</p>
+                    <p style="font-size:12px;color:#334155;margin:0;line-height:1.45;">${esc(job.conclusionesEntrega)}</p>
+                   </div>`
+                : ''
+            }
+            <div>
+              <p class="kicker">Firmas de Conformidad</p>
+              ${
+                job.firmaIngreso || job.firmaDigital || job.autorizacionFirma
+                  ? `<div style="display:flex;gap:12px;flex-wrap:wrap;">
+                      ${job.firmaIngreso ? `<div><p style="font-size:10px;color:#64748b;margin:0 0 3px 0;">Ingreso</p><img src="${job.firmaIngreso}" style="height:64px;border:1px solid #e2e8f0;border-radius:8px;padding:4px;background:#fff;" /></div>` : ''}
+                      ${job.autorizacionFirma ? `<div><p style="font-size:10px;color:#64748b;margin:0 0 3px 0;">Aprobación</p><img src="${job.autorizacionFirma}" style="height:64px;border:1px solid #e2e8f0;border-radius:8px;padding:4px;background:#fff;" /></div>` : ''}
+                      ${job.firmaDigital ? `<div><p style="font-size:10px;color:#64748b;margin:0 0 3px 0;">Retiro</p><img src="${job.firmaDigital}" style="height:64px;border:1px solid #e2e8f0;border-radius:8px;padding:4px;background:#fff;" /></div>` : ''}
+                    </div>`
+                  : '<p style="font-size:11px;color:#94a3b8;margin:0;">Sin firmas digitales registradas.</p>'
+              }
+            </div>
+          </div>
         </div>
 
-        ${imagenesIngreso ? `<div class="seccion" style="margin-bottom:24px;"><h2 style="font-size:16px;font-weight:700;margin:0 0 12px 0;color:#111827;">Fotos de Ingreso</h2><div style="display:flex;gap:8px;flex-wrap:wrap;">${imagenesIngreso}</div></div>` : ''}
-        ${imagenes ? `<div class="seccion" style="margin-bottom:24px;"><h2 style="font-size:16px;font-weight:700;margin:0 0 12px 0;color:#111827;">Fotos del Trabajo</h2><div style="display:flex;gap:8px;flex-wrap:wrap;">${imagenes}</div></div>` : ''}
-        ${imagenesTerminado ? `<div class="seccion" style="margin-bottom:24px;"><h2 style="font-size:16px;font-weight:700;margin:0 0 12px 0;color:#111827;">Fotos del Resultado</h2><div style="display:flex;gap:8px;flex-wrap:wrap;">${imagenesTerminado}</div></div>` : ''}
-
-        ${
-          job.firmaDigital || job.firmaIngreso
-            ? `
-        <div class="seccion" style="margin-bottom:24px;">
-          <h2 style="font-size:16px;font-weight:700;margin:0 0 12px 0;color:#111827;">Firmas</h2>
-          <div style="display:flex;gap:24px;flex-wrap:wrap;">
-            ${job.firmaIngreso ? `<div><p style="font-size:12px;color:#6b7280;margin:0 0 4px 0;">Firma de ingreso</p><img src="${job.firmaIngreso}" style="height:80px;border:1px solid #e5e7eb;border-radius:8px;padding:8px;background:white;" /></div>` : ''}
-            ${job.firmaDigital ? `<div><p style="font-size:12px;color:#6b7280;margin:0 0 4px 0;">Firma de salida (cliente)</p><img src="${job.firmaDigital}" style="height:80px;border:1px solid #e5e7eb;border-radius:8px;padding:8px;background:white;" /></div>` : ''}
-          </div>
-        </div>`
-            : ''
-        }
-
-        <div style="border-top:2px solid #e5e7eb;padding-top:16px;margin-top:24px;text-align:center;">
-          <p style="font-size:11px;color:#9ca3af;margin:0;">Documento generado por AOSBolivia — ${new Date().toLocaleString('es-VE')}</p>
+        <div style="text-align:center; padding:6px 0;">
+          <p style="font-size:10px; color:#94a3b8; margin:0;">
+            RepuestoIA / AOSBolivia · Historial Técnico Automotriz · Generado el ${new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}
+          </p>
         </div>
       </div>
     </body>
     </html>`;
 
     return html;
+  }
+
+  // ─────────────────────────────────────────────
+  // CONFIRMACIÓN DE COTIZACIÓN, ARCHIVADO E HISTORIAL UNIVERSAL POR PLACA
+  // ─────────────────────────────────────────────
+
+  async confirmQuote(
+    workshopId: string,
+    jobId: string,
+    confirmada: boolean,
+    actor: { id: string; name: string; role?: string },
+  ) {
+    if (actor.role === MECHANIC_ROLE) {
+      throw new ForbiddenException('Un mecánico no puede confirmar cotizaciones');
+    }
+    const job = await this.prisma.workshopJob.findUnique({
+      where: { id: jobId },
+    });
+    if (!job) throw new NotFoundException('Vehículo no encontrado');
+    if (job.workshopId !== workshopId) throw new ForbiddenException('Sin permiso');
+
+    if (!confirmada && job.autorizacionEstado === 'APROBADO') {
+      const aprobadaPorCliente =
+        !!job.autorizacionFirma ||
+        (job.cotizacionConfirmadaPor || '').startsWith('Cliente (');
+      if (aprobadaPorCliente) {
+        throw new BadRequestException(
+          'La cotización ya fue aprobada por el cliente y no se puede desmarcar.',
+        );
+      }
+    }
+
+    const now = new Date();
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const res = await tx.workshopJob.update({
+        where: { id: jobId },
+        data: {
+          cotizacionConfirmada: confirmada,
+          cotizacionConfirmadaPor: confirmada ? actor.name || actor.id : null,
+          cotizacionConfirmadaEn: confirmada ? now : null,
+          ...(confirmada && job.autorizacionEstado !== 'APROBADO'
+            ? {
+                autorizacionEstado: 'APROBADO',
+                autorizacionDecididoEn: now,
+              }
+            : {}),
+          ...(!confirmada && job.autorizacionEstado === 'APROBADO'
+            ? {
+                autorizacionEstado: job.autorizacionToken
+                  ? 'PENDIENTE_APROBACION'
+                  : 'SIN_SOLICITAR',
+                autorizacionDecididoEn: null,
+              }
+            : {}),
+        },
+      });
+      await tx.workshopJobLog.create({
+        data: {
+          jobId,
+          estado: job.estado,
+          observaciones: confirmada
+            ? `Cotización confirmada por el cliente (registrado por ${actor.name || 'Jefe Mecánico'})`
+            : `Confirmación de cotización desmarcada por ${actor.name || 'Jefe Mecánico'}`,
+          firmaUsuarioId: actor.id,
+          firmaUsuarioNombre: actor.name,
+          firmaUsuarioRol: actor.role || 'JEFE_MECANICO',
+        },
+      });
+      return res;
+    });
+
+    return updated;
+  }
+
+  async archiveJobFromCrm(workshopId: string, jobId: string, role?: string) {
+    if (role === MECHANIC_ROLE) {
+      throw new ForbiddenException('Un mecánico no puede archivar órdenes');
+    }
+    const job = await this.prisma.workshopJob.findUnique({
+      where: { id: jobId },
+    });
+    if (!job) throw new NotFoundException('Vehículo no encontrado');
+    if (job.workshopId !== workshopId) throw new ForbiddenException('Sin permiso');
+    if (job.estado !== 'FINALIZADO') {
+      throw new BadRequestException('Solo se pueden sacar del CRM vehículos en estado FINALIZADO');
+    }
+
+    await this.saveVehicleHistorySnapshot(workshopId, jobId);
+
+    return this.prisma.workshopJob.update({
+      where: { id: jobId },
+      data: { archivedFromCrm: true },
+    });
+  }
+
+  private normalizePlaca(placa: string | null | undefined, jobId: string): string {
+    const cleaned = (placa || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return cleaned || `SINPLACA-${jobId}`;
+  }
+
+  async saveVehicleHistorySnapshot(workshopId: string, jobId: string) {
+    const job = await this.prisma.workshopJob.findUnique({
+      where: { id: jobId },
+      include: {
+        workshop: true,
+        logs: { orderBy: { createdAt: 'asc' } },
+        partNeeds: { include: { inventoryItem: true } },
+      },
+    });
+    if (!job || job.workshopId !== workshopId) return null;
+
+    const pdfHtml = await this.generateJobReport(workshopId, jobId);
+    const rateInfo = await this.exchangeRateService.getLatestRate();
+    const rateBcb = Number(job.tipoCambioAplicado) || rateInfo.oficial || 6.96;
+
+    const servicios = (job.serviciosRealizados as any[]) || [];
+    const totalServicios = servicios.length
+      ? servicios.reduce((sum, s) => sum + (Number(s.precio) || 0), 0)
+      : Number(job.precioServicio) || 0;
+    const totalManoObra = Number(job.precioManoObra) || 0;
+    const piezasUsadas = (job.partNeeds || []).map((pn) => {
+      const unit =
+        pn.precioUnitario != null
+          ? Number(pn.precioUnitario)
+          : pn.inventoryItem?.precioUnitario != null
+            ? Number(pn.inventoryItem.precioUnitario)
+            : 0;
+      return {
+        nombre: pn.nombre,
+        cantidad: pn.cantidad,
+        esInsumo: pn.esInsumo,
+        precioUnitario: unit,
+        total: unit * pn.cantidad,
+        yaUsado: pn.yaUsado,
+      };
+    });
+    const totalRepuestos = piezasUsadas.reduce((s, p) => s + p.total, 0);
+    const subtotal = totalServicios + totalManoObra + totalRepuestos;
+    let descuentoMonto = 0;
+    if (job.descuentoTipo === 'PORCENTAJE') {
+      descuentoMonto = subtotal * ((Number(job.descuentoValor) || 0) / 100);
+    } else if (job.descuentoTipo === 'FIJO') {
+      descuentoMonto = Math.min(subtotal, Number(job.descuentoValor) || 0);
+    }
+    const base = Math.max(0, subtotal - descuentoMonto);
+    const iva = job.aplicaIva ? base * ((Number(job.porcentajeIva) || 13) / 100) : 0;
+    const totalUsd = Math.round((base + iva) * 100) / 100;
+    const totalBob = Math.round(totalUsd * rateBcb * 100) / 100;
+
+    const placaNormalizada = this.normalizePlaca(job.placa, job.id);
+    const placaDisplay = job.placa ? job.placa.trim().toUpperCase() : null;
+
+    const data = {
+      workshopId: job.workshopId,
+      workshopNombre: job.workshop.nombre,
+      placa: placaDisplay,
+      placaNormalizada,
+      marca: job.marca,
+      modelo: job.modelo,
+      anio: job.anio,
+      kilometraje: job.kilometraje,
+      nivelCombustible: job.nivelCombustible,
+      clienteNombre: job.clienteNombre,
+      clienteTelefono: job.clienteTelefono,
+      problema: job.problema,
+      diagnosticoMecanico: job.diagnosticoMecanico,
+      descripcionTrabajo: (job as any).descripcionTrabajo || null,
+      conclusionesEntrega: job.conclusionesEntrega,
+      tipoTrabajo: job.tipoTrabajo as any,
+      trabajosRealizados: servicios as any,
+      piezasUsadas: piezasUsadas as any,
+      mecanicos: ((job.mecanicosAsignados as any[]) || []).map((m) => m.nombre).filter(Boolean) as any,
+      fotosProblema: (job.diagnosticoImagenes || []) as any,
+      fotosSolucionado: (job.imagenesTerminado || []) as any,
+      fotoTablero: job.fotoTablero,
+      trazabilidadLogs: (job.logs || []).map((l) => ({
+        estado: l.estado,
+        observaciones: l.observaciones,
+        firmaUsuarioNombre: l.firmaUsuarioNombre,
+        firmaUsuarioRol: l.firmaUsuarioRol,
+        createdAt: l.createdAt,
+      })) as any,
+      totalUsd,
+      totalBob,
+      tipoCambioBcb: rateBcb,
+      pdfHtml,
+      fechaIngreso: job.createdAt,
+      fechaFinalizado: new Date(),
+    };
+
+    return this.prisma.vehicleHistoryRecord.upsert({
+      where: { jobId: job.id },
+      create: { jobId: job.id, ...data },
+      update: data,
+    });
+  }
+
+  private async backfillFinalizedHistory() {
+    try {
+      const existing = await this.prisma.vehicleHistoryRecord.findMany({
+        where: { jobId: { not: null } },
+        select: { jobId: true },
+      });
+      const existingIds = existing.map((e) => e.jobId!).filter(Boolean);
+      const missingJobs = await this.prisma.workshopJob.findMany({
+        where: {
+          estado: 'FINALIZADO',
+          ...(existingIds.length > 0 ? { id: { notIn: existingIds } } : {}),
+        },
+        select: { id: true, workshopId: true },
+        take: 30,
+      });
+      for (const mj of missingJobs) {
+        await this.saveVehicleHistorySnapshot(mj.workshopId, mj.id).catch(() => null);
+      }
+    } catch {
+      // best-effort backfill
+    }
+  }
+
+  async getUniversalVehicleHistory(
+    workshopId: string,
+    query: { placa?: string; q?: string; scope?: string },
+  ) {
+    await this.backfillFinalizedHistory();
+
+    const where: any = {};
+    if (query.scope === 'mine') {
+      where.workshopId = workshopId;
+    }
+    if (query.placa?.trim()) {
+      const norm = query.placa.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      where.placaNormalizada = { contains: norm };
+    }
+    if (query.q?.trim()) {
+      const q = query.q.trim();
+      const norm = q.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      where.OR = [
+        { placaNormalizada: { contains: norm } },
+        { placa: { contains: q, mode: 'insensitive' } },
+        { marca: { contains: q, mode: 'insensitive' } },
+        { modelo: { contains: q, mode: 'insensitive' } },
+        { clienteNombre: { contains: q, mode: 'insensitive' } },
+        { workshopNombre: { contains: q, mode: 'insensitive' } },
+        { problema: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+
+    const records = await this.prisma.vehicleHistoryRecord.findMany({
+      where,
+      select: {
+        id: true,
+        jobId: true,
+        workshopId: true,
+        workshopNombre: true,
+        placa: true,
+        placaNormalizada: true,
+        marca: true,
+        modelo: true,
+        anio: true,
+        kilometraje: true,
+        nivelCombustible: true,
+        clienteNombre: true,
+        clienteTelefono: true,
+        problema: true,
+        diagnosticoMecanico: true,
+        descripcionTrabajo: true,
+        conclusionesEntrega: true,
+        tipoTrabajo: true,
+        trabajosRealizados: true,
+        piezasUsadas: true,
+        mecanicos: true,
+        fotosProblema: true,
+        fotosSolucionado: true,
+        fotoTablero: true,
+        trazabilidadLogs: true,
+        totalUsd: true,
+        totalBob: true,
+        tipoCambioBcb: true,
+        fechaIngreso: true,
+        fechaFinalizado: true,
+      },
+      orderBy: { fechaFinalizado: 'desc' },
+      take: 200,
+    });
+
+    return records.map((r) => ({
+      ...r,
+      isOwnWorkshop: r.workshopId === workshopId,
+      clienteTelefono: r.workshopId === workshopId ? r.clienteTelefono : null,
+      totalUsd: r.totalUsd != null ? Number(r.totalUsd) : null,
+      totalBob: r.totalBob != null ? Number(r.totalBob) : null,
+      tipoCambioBcb: r.tipoCambioBcb != null ? Number(r.tipoCambioBcb) : null,
+    }));
+  }
+
+  async getUniversalHistoryReport(
+    workshopId: string,
+    recordId: string,
+    role?: string,
+  ): Promise<string> {
+    if (role === MECHANIC_ROLE) {
+      throw new ForbiddenException('Un mecánico no puede visualizar reportes PDF');
+    }
+    const record = await this.prisma.vehicleHistoryRecord.findUnique({
+      where: { id: recordId },
+    });
+    if (!record) throw new NotFoundException('Registro histórico no encontrado');
+    // Si pertenece al taller actual y aún existe el job, regenerar o devolver el guardado
+    if (record.pdfHtml) return record.pdfHtml;
+    if (record.jobId && record.workshopId === workshopId) {
+      return this.generateJobReport(workshopId, record.jobId, role);
+    }
+    throw new NotFoundException('PDF no disponible para este registro');
   }
 
   // ─────────────────────────────────────────────
@@ -2046,7 +2646,7 @@ export class WorkshopsService implements OnModuleInit {
   ) {
     const job = await this.prisma.workshopJob.findUnique({
       where: { id: jobId },
-      include: { workshop: true, partNeeds: true },
+      include: { workshop: true, partNeeds: { include: { inventoryItem: true } } },
     });
     if (!job) throw new NotFoundException('Vehículo no encontrado');
     if (job.workshopId !== workshopId) throw new ForbiddenException('Sin permiso');
@@ -2062,14 +2662,30 @@ export class WorkshopsService implements OnModuleInit {
     const totalServicios = servicios.length
       ? servicios.reduce((sum, s) => sum + (Number(s.precio) || 0), 0)
       : Number(job.precioServicio) || 0;
-    const totalRepuestos = (job.partNeeds || []).reduce(
-      (sum, p) => sum + Number(p.precioUnitario || 0) * (p.cantidad || 1),
+    const piezasCotizadas = (job.partNeeds || []).map((p) => {
+      const unit =
+        p.precioUnitario != null
+          ? Number(p.precioUnitario)
+          : p.inventoryItem?.precioUnitario != null
+            ? Number(p.inventoryItem.precioUnitario)
+            : null;
+      return {
+        nombre: p.nombre,
+        cantidad: p.cantidad || 1,
+        esInsumo: p.esInsumo,
+        precioUnitario: unit,
+      };
+    });
+    const totalRepuestos = piezasCotizadas.reduce(
+      (sum, p) => sum + (p.precioUnitario || 0) * p.cantidad,
       0,
     );
-    const totalEstimadoUsd = totalServicios + totalRepuestos;
+    const totalManoObra = Number(job.precioManoObra) || 0;
+    const totalEstimadoUsd = totalServicios + totalRepuestos + totalManoObra;
 
     const rateInfo = await this.exchangeRateService.getLatestRate();
-    const totalEstimadoBob = totalEstimadoUsd * rateInfo.venta;
+    const rateBcb = rateInfo.oficial || 6.96;
+    const totalEstimadoBob = Math.round(totalEstimadoUsd * rateBcb * 100) / 100;
 
     // Actualizar orden con token y estado pendiente de aprobación
     await this.prisma.workshopJob.update({
@@ -2079,7 +2695,10 @@ export class WorkshopsService implements OnModuleInit {
         autorizacionTokenExpira: expiresAt,
         autorizacionPresupuesto: totalEstimadoUsd,
         autorizacionEstado: 'PENDIENTE_APROBACION',
-        tipoCambioAplicado: rateInfo.venta,
+        tipoCambioAplicado: rateBcb,
+        cotizacionConfirmada: false,
+        cotizacionConfirmadaPor: null,
+        cotizacionConfirmadaEn: null,
       },
     });
 
@@ -2093,6 +2712,9 @@ export class WorkshopsService implements OnModuleInit {
       placa: job.placa || undefined,
       diagnostico: job.diagnosticoMecanico || job.problema || 'Inspección técnica general',
       servicios: servicios.map((s) => ({ nombre: s.nombre, precio: Number(s.precio) || 0 })),
+      piezas: piezasCotizadas,
+      manoObra: totalManoObra,
+      rateBcb,
       totalEstimadoUsd,
       totalEstimadoBob,
       token,
@@ -2102,33 +2724,31 @@ export class WorkshopsService implements OnModuleInit {
     });
   }
 
-  async sendVehicleReadyWhatsApp(
-    workshopId: string,
-    jobId: string,
-    userId: string,
-    appUrl?: string,
-  ) {
-    const job = await this.prisma.workshopJob.findUnique({
-      where: { id: jobId },
-      include: { workshop: true, partNeeds: true },
-    });
-    if (!job) throw new NotFoundException('Vehículo no encontrado');
-    if (job.workshopId !== workshopId) throw new ForbiddenException('Sin permiso');
-    if (!job.clienteTelefono) {
-      throw new BadRequestException('El cliente no tiene un número de teléfono registrado');
-    }
-
+  private async computeJobAccounting(job: any) {
     const servicios = (job.serviciosRealizados as any[]) || [];
     const totalServicios = servicios.length
       ? servicios.reduce((sum, s) => sum + (Number(s.precio) || 0), 0)
       : Number(job.precioServicio) || 0;
-    const totalRepuestos = (job.partNeeds || []).reduce(
-      (sum, p) => sum + Number(p.precioUnitario || 0) * (p.cantidad || 1),
+    const piezas = (job.partNeeds || []).map((p: any) => {
+      const unit =
+        p.precioUnitario != null
+          ? Number(p.precioUnitario)
+          : p.inventoryItem?.precioUnitario != null
+            ? Number(p.inventoryItem.precioUnitario)
+            : 0;
+      return {
+        nombre: p.nombre,
+        cantidad: p.cantidad || 1,
+        esInsumo: !!p.esInsumo,
+        precioUnitario: unit,
+      };
+    });
+    const totalRepuestos = piezas.reduce(
+      (sum: number, p: any) => sum + (p.precioUnitario || 0) * p.cantidad,
       0,
     );
-    // Mano de obra: precio fijo definido por el taller (no se calcula por horas)
-    const totalManoObraWL = Number(job.precioManoObra) || 0;
-    const subtotal = totalServicios + totalRepuestos + totalManoObraWL;
+    const totalManoObra = Number(job.precioManoObra) || 0;
+    const subtotal = totalServicios + totalRepuestos + totalManoObra;
     let descuentoMonto = 0;
     if (job.descuentoTipo === 'PORCENTAJE') {
       descuentoMonto = subtotal * ((Number(job.descuentoValor) || 0) / 100);
@@ -2136,27 +2756,116 @@ export class WorkshopsService implements OnModuleInit {
       descuentoMonto = Math.min(subtotal, Number(job.descuentoValor) || 0);
     }
     const base = Math.max(0, subtotal - descuentoMonto);
-    const iva = job.aplicaIva ? base * ((Number(job.porcentajeIva) || 13) / 100) : 0;
-    const totalFinalUsd = base + iva;
+    const ivaMonto = job.aplicaIva ? base * ((Number(job.porcentajeIva) || 13) / 100) : 0;
+    const totalFinalUsd = Math.round((base + ivaMonto) * 100) / 100;
 
     const rateInfo = await this.exchangeRateService.getLatestRate();
-    const rateVenta = Number(job.tipoCambioAplicado) || rateInfo.venta;
-    const totalFinalBob = totalFinalUsd * rateVenta;
+    const rateBcb = Number(job.tipoCambioAplicado) || rateInfo.oficial || 6.96;
+    const totalFinalBob = Math.round(totalFinalUsd * rateBcb * 100) / 100;
+
+    return {
+      servicios: servicios.map((s) => ({ nombre: s.nombre, precio: Number(s.precio) || 0 })),
+      piezas,
+      totalServicios,
+      totalRepuestos,
+      totalManoObra,
+      descuentoMonto,
+      ivaMonto,
+      totalFinalUsd,
+      totalFinalBob,
+      rateBcb,
+    };
+  }
+
+  async getVehicleReadyWhatsAppPreview(workshopId: string, jobId: string) {
+    const job = await this.prisma.workshopJob.findUnique({
+      where: { id: jobId },
+      include: { workshop: true, partNeeds: { include: { inventoryItem: true } } },
+    });
+    if (!job) throw new NotFoundException('Vehículo no encontrado');
+    if (job.workshopId !== workshopId) throw new ForbiddenException('Sin permiso');
+
+    const acc = await this.computeJobAccounting(job);
+    const mensaje = this.whatsAppService.buildVehicleReadyAccountingMessage({
+      clienteNombre: job.clienteNombre,
+      vehiculo: `${job.marca} ${job.modelo} (${job.anio})`,
+      placa: job.placa || undefined,
+      tallerNombre: job.workshop.nombre,
+      tallerDireccion: job.workshop.direccion,
+      servicios: acc.servicios,
+      piezas: acc.piezas,
+      totalServicios: acc.totalServicios,
+      totalManoObra: acc.totalManoObra,
+      totalRepuestos: acc.totalRepuestos,
+      descuentoMonto: acc.descuentoMonto,
+      ivaMonto: acc.ivaMonto,
+      totalPagarUsd: acc.totalFinalUsd,
+      totalPagarBob: acc.totalFinalBob,
+      rateBcb: acc.rateBcb,
+      pdfModoServicioHoras: (job.workshop as any).pdfModoServicioHoras,
+    });
+
+    return {
+      mensaje,
+      clienteTelefono: job.clienteTelefono || '',
+      totalUsd: acc.totalFinalUsd,
+      totalBob: acc.totalFinalBob,
+      rateBcb: acc.rateBcb,
+    };
+  }
+
+  async sendVehicleReadyWhatsApp(
+    workshopId: string,
+    jobId: string,
+    userId: string,
+    dto?: SendPaymentWhatsAppDto,
+  ) {
+    const job = await this.prisma.workshopJob.findUnique({
+      where: { id: jobId },
+      include: { workshop: true, partNeeds: { include: { inventoryItem: true } } },
+    });
+    if (!job) throw new NotFoundException('Vehículo no encontrado');
+    if (job.workshopId !== workshopId) throw new ForbiddenException('Sin permiso');
+    const telefono = dto?.clienteTelefono?.trim() || job.clienteTelefono;
+    if (!telefono) {
+      throw new BadRequestException('El cliente no tiene un número de teléfono registrado');
+    }
+
+    const acc = await this.computeJobAccounting(job);
+    const defaultMensaje = this.whatsAppService.buildVehicleReadyAccountingMessage({
+      clienteNombre: job.clienteNombre,
+      vehiculo: `${job.marca} ${job.modelo} (${job.anio})`,
+      placa: job.placa || undefined,
+      tallerNombre: job.workshop.nombre,
+      tallerDireccion: job.workshop.direccion,
+      servicios: acc.servicios,
+      piezas: acc.piezas,
+      totalServicios: acc.totalServicios,
+      totalManoObra: acc.totalManoObra,
+      totalRepuestos: acc.totalRepuestos,
+      descuentoMonto: acc.descuentoMonto,
+      ivaMonto: acc.ivaMonto,
+      totalPagarUsd: acc.totalFinalUsd,
+      totalPagarBob: acc.totalFinalBob,
+      rateBcb: acc.rateBcb,
+      pdfModoServicioHoras: (job.workshop as any).pdfModoServicioHoras,
+    });
 
     return this.whatsAppService.sendVehicleReady({
       workshopId,
       jobId,
       enviadoPorId: userId,
       clienteNombre: job.clienteNombre,
-      clienteTelefono: job.clienteTelefono,
+      clienteTelefono: telefono,
       vehiculo: `${job.marca} ${job.modelo}`,
       placa: job.placa || undefined,
       tallerNombre: job.workshop.nombre,
       tallerDireccion: job.workshop.direccion,
-      totalPagarUsd: totalFinalUsd,
-      totalPagarBob: totalFinalBob,
+      totalPagarUsd: acc.totalFinalUsd,
+      totalPagarBob: acc.totalFinalBob,
       workshopPhone:
         (job.workshop as any)?.whatsappNumero || job.workshop?.telefono,
+      customMensaje: dto?.mensaje?.trim() || defaultMensaje,
     });
   }
 
@@ -2190,7 +2899,7 @@ export class WorkshopsService implements OnModuleInit {
     }
 
     const rateInfo = await this.exchangeRateService.getLatestRate();
-    const rateVenta = Number(job.tipoCambioAplicado) || rateInfo.venta;
+    const rateVenta = Number(job.tipoCambioAplicado) || rateInfo.oficial || 6.96;
     const servicios = (job.serviciosRealizados as any[]) || [];
     const totalServicios = servicios.length
       ? servicios.reduce((sum, s) => sum + (Number(s.precio) || 0), 0)
@@ -2199,7 +2908,8 @@ export class WorkshopsService implements OnModuleInit {
       (sum, p) => sum + Number(p.precioUnitario || 0) * (p.cantidad || 1),
       0,
     );
-    const totalEstimadoUsd = totalServicios + totalRepuestos;
+    const totalManoObra = Number(job.precioManoObra) || 0;
+    const totalEstimadoUsd = totalServicios + totalRepuestos + totalManoObra;
     const totalEstimadoBob = totalEstimadoUsd * rateVenta;
 
     return {
@@ -2255,6 +2965,10 @@ export class WorkshopsService implements OnModuleInit {
         autorizacionUserAgent: userAgent,
         autorizacionFirma: dto.firma || undefined,
         autorizacionRechazoMotivo: dto.motivo || undefined,
+        cotizacionConfirmada: nuevoEstado === 'APROBADO',
+        ...(nuevoEstado === 'APROBADO'
+          ? { cotizacionConfirmadaPor: 'Cliente (WhatsApp)', cotizacionConfirmadaEn: now }
+          : {}),
       },
     });
 
@@ -2304,20 +3018,25 @@ export class WorkshopsService implements OnModuleInit {
       (sum, p) => sum + Number(p.precioUnitario || 0) * (p.cantidad || 1),
       0,
     );
-    const totalEstimadoUsd = totalServicios + totalRepuestos;
+    const totalManoObra = Number(job.precioManoObra) || 0;
+    const totalEstimadoUsd = totalServicios + totalRepuestos + totalManoObra;
 
     const rateInfo = await this.exchangeRateService.getLatestRate();
+    const rateBcb = rateInfo.oficial || 6.96;
 
     const updated = await this.prisma.workshopJob.update({
       where: { id: jobId },
       data: {
         autorizacionEstado: 'PENDIENTE_APROBACION',
         autorizacionPresupuesto: totalEstimadoUsd,
-        tipoCambioAplicado: rateInfo.venta,
+        tipoCambioAplicado: rateBcb,
         // Limpiar decisión anterior si se vuelve a solicitar
         autorizacionDecididoEn: null,
         autorizacionFirma: null,
         autorizacionRechazoMotivo: null,
+        cotizacionConfirmada: false,
+        cotizacionConfirmadaPor: null,
+        cotizacionConfirmadaEn: null,
       },
     });
 
@@ -2325,7 +3044,7 @@ export class WorkshopsService implements OnModuleInit {
       ok: true,
       estado: updated.autorizacionEstado,
       totalEstimadoUsd,
-      totalEstimadoBob: totalEstimadoUsd * rateInfo.venta,
+      totalEstimadoBob: totalEstimadoUsd * rateBcb,
     };
   }
 
@@ -2360,10 +3079,12 @@ export class WorkshopsService implements OnModuleInit {
       (sum, p) => sum + (p.precioUnitario || 0) * p.cantidad,
       0,
     );
-    const totalEstimadoUsd = totalServicios + totalRepuestos;
+    const totalManoObra = Number(job.precioManoObra) || 0;
+    const totalEstimadoUsd = totalServicios + totalRepuestos + totalManoObra;
     const rateVenta =
       Number(job.tipoCambioAplicado) ||
-      (await this.exchangeRateService.getLatestRate()).venta;
+      (await this.exchangeRateService.getLatestRate()).oficial ||
+      6.96;
 
     return {
       jobId: job.id,
@@ -2429,6 +3150,10 @@ export class WorkshopsService implements OnModuleInit {
         autorizacionUserAgent: userAgent,
         autorizacionFirma: dto.firma || undefined,
         autorizacionRechazoMotivo: dto.motivo || undefined,
+        cotizacionConfirmada: nuevoEstado === 'APROBADO',
+        ...(nuevoEstado === 'APROBADO'
+          ? { cotizacionConfirmadaPor: 'Cliente (App)', cotizacionConfirmadaEn: now }
+          : {}),
       },
     });
 
@@ -2854,9 +3579,14 @@ export class WorkshopsService implements OnModuleInit {
     return this.excelImportService.confirmServices(workshopId, services);
   }
 
-  // Tipo de cambio oficial vigente
-  getExchangeRate() {
-    return this.exchangeRateService.getLatestRate();
+  // Tipo de cambio oficial BCB vigente
+  async getExchangeRate() {
+    const info = await this.exchangeRateService.getLatestRate();
+    return {
+      ...info,
+      rate: info.oficial || 6.96,
+      bcb: info.oficial || 6.96,
+    };
   }
 }
 

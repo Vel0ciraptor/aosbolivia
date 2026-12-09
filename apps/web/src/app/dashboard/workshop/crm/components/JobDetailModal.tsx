@@ -354,7 +354,12 @@ export default function JobDetailModal({
         cotizacionConfirmadaEn: null,
       });
       const link = waMeUrl || whatsappUrl;
-      if (link) window.open(link, '_blank');
+      if (link) {
+        // Si el navegador bloquea la pestaña emergente (window.open tras un
+        // await), navegamos en la misma pestaña para que el mensaje no se pierda.
+        const opened = window.open(link, '_blank', 'noopener,noreferrer');
+        if (!opened) window.location.href = link;
+      }
     } catch (err: any) {
       alert(err.response?.data?.message || 'No se pudo generar el enlace de WhatsApp.');
     } finally {

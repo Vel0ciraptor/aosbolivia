@@ -349,7 +349,17 @@ export default function WorkshopCrmPage() {
                 return (
                   <div
                     key={job.id}
-                    className="p-3 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 rounded-xl transition-all group"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Abrir ${job.marca} ${job.modelo} ${job.anio}`}
+                    onClick={() => setDetailJob(job)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setDetailJob(job);
+                      }
+                    }}
+                    className="p-3 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 rounded-xl transition-all group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
                   >
                     <div className="flex items-center justify-between gap-2 mb-2">
                       <span
@@ -391,7 +401,13 @@ export default function WorkshopCrmPage() {
                         </span>
                       )}
                     </div>
-                    <button onClick={() => setDetailJob(job)} className="text-left w-full">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDetailJob(job);
+                      }}
+                      className="text-left w-full"
+                    >
                       <h3 className="text-sm font-bold text-zinc-100 group-hover:text-brand-300 transition-colors truncate">
                         {job.marca} {job.modelo}{' '}
                         <span className="text-zinc-500 font-normal">{job.anio}</span>
@@ -450,7 +466,10 @@ export default function WorkshopCrmPage() {
                           nextStatus &&
                           nextMeta && (
                             <button
-                              onClick={() => setStatusModalJob(job)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setStatusModalJob(job);
+                              }}
                               className="px-2 py-1 bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold rounded transition-colors flex items-center gap-0.5"
                               title={`Pasar a: ${nextMeta.label}`}
                             >
@@ -460,9 +479,25 @@ export default function WorkshopCrmPage() {
                           )}
                         {!isMechanic && (
                           <>
+                            {job.estado === 'COTIZACION' && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDetailJob(job);
+                                }}
+                                className="px-2 py-1 bg-cyan-600 hover:bg-cyan-700 text-white text-[10px] font-bold rounded transition-colors flex items-center gap-0.5"
+                                title="Abrir la cotización del vehículo"
+                              >
+                                <FileText className="w-2.5 h-2.5" />
+                                <span>Cotizar</span>
+                              </button>
+                            )}
                             {job.estado === 'FINALIZADO' && (
                               <button
-                                onClick={() => handleArchiveJob(job.id)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleArchiveJob(job.id);
+                                }}
                                 className="px-2 py-1 bg-emerald-700 hover:bg-emerald-600 text-white text-[10px] font-bold rounded transition-colors flex items-center gap-0.5"
                                 title="Sacar del CRM y guardar en Historial"
                               >
@@ -472,7 +507,10 @@ export default function WorkshopCrmPage() {
                             )}
                             {nextStatus && nextMeta && (
                               <button
-                                onClick={() => setStatusModalJob(job)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setStatusModalJob(job);
+                                }}
                                 className="px-2 py-1 bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold rounded transition-colors flex items-center gap-0.5"
                                 title={`Avanzar a: ${nextMeta.label}`}
                               >
@@ -481,14 +519,20 @@ export default function WorkshopCrmPage() {
                               </button>
                             )}
                             <button
-                              onClick={() => handleDownloadPdf(job.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDownloadPdf(job.id);
+                              }}
                               className="px-1.5 py-1 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-500 text-[10px] rounded transition-colors"
                               title="PDF"
                             >
                               <Download className="w-2.5 h-2.5" />
                             </button>
                             <button
-                              onClick={() => openEdit(job)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEdit(job);
+                              }}
                               className="px-1.5 py-1 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-500 text-[10px] rounded transition-colors"
                               title="Editar"
                             >

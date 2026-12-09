@@ -27,7 +27,9 @@ export default function CustomerApprovalPage() {
   // Canvas para firma
   const signaturePadRef = useRef<SignaturePadHandle>(null);
 
-  const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+  // Mismo criterio que lib/api: en producción se usa el proxy /api del propio
+  // frontend, no una URL fija de localhost que rompería el enlace del cliente.
+  const API_URL = process.env.NEXT_PUBLIC_API_URL || '/api';
 
   useEffect(() => {
     if (!token) return;

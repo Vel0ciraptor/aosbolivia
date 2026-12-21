@@ -2921,6 +2921,7 @@ export class WorkshopsService implements OnModuleInit {
       diagnosticoImagenes: (job.diagnosticoImagenes as string[]) || [],
       servicios,
       piezas: job.partNeeds,
+      manoObra: totalManoObra,
       totalEstimadoUsd,
       totalEstimadoBob,
       tipoCambioVenta: rateVenta,

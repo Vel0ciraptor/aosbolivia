@@ -1,14 +1,22 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import axios from 'axios';
 import {
-  Wrench, CheckCircle2, XCircle, AlertTriangle, Clock,
-  Car, ShieldCheck, MapPin, Phone, DollarSign, PenTool,
-  Loader2, Check, X, FileText, Image as ImageIcon
+  Wrench,
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
+  Car,
+  MapPin,
+  Phone,
+  Loader2,
+  Check,
+  X,
+  FileText,
+  Image as ImageIcon,
 } from 'lucide-react';
-import SignaturePad, { SignaturePadHandle } from '../../../components/SignaturePad';
 
 export default function CustomerApprovalPage() {
   const params = useParams();
@@ -18,23 +26,13 @@ export default function CustomerApprovalPage() {
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Modal para firma y confirmación
-  const [modalAction, setModalAction] = useState<'APPROVE' | 'REJECT' | null>(null);
+  const [showRejectBox, setShowRejectBox] = useState(false);
   const [rejectMotivo, setRejectMotivo] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  // Canvas para firma
-  const signaturePadRef = useRef<SignaturePadHandle>(null);
-
-  // Mismo criterio que lib/api: en producción se usa el proxy /api del propio
-  // frontend, no una URL fija de localhost que rompería el enlace del cliente.
   const API_URL = process.env.NEXT_PUBLIC_API_URL || '/api';
-
-  useEffect(() => {
-    if (!token) return;
-    fetchData();
-  }, [token]);
 
   const fetchData = async () => {
     setLoading(true);
@@ -44,41 +42,50 @@ export default function CustomerApprovalPage() {
       setData(res.data);
     } catch (err: any) {
       setError(
-        err.response?.data?.message || 'No se pudo cargar la información del presupuesto o el enlace es inválido.',
+        err.response?.data?.message ||
+          'No se pudo cargar la información de la cotización o el enlace es inválido.',
       );
     } finally {
       setLoading(false);
     }
   };
 
-  const clearCanvas = () => {
-    signaturePadRef.current?.clear();
-  };
+  useEffect(() => {
+    if (!token) return;
+    fetchData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
 
-  const getSignatureDataUrl = (): string | undefined => {
-    return signaturePadRef.current?.toDataURL();
-  };
-
-  const handleDecision = async () => {
-    if (!modalAction) return;
+  const handleConfirmApprove = async () => {
     setSubmitting(true);
+    setActionError(null);
     try {
-      const firma = modalAction === 'APPROVE' ? getSignatureDataUrl() : undefined;
       await axios.post(`${API_URL}/job-approval/${token}/decide`, {
-        decision: modalAction === 'APPROVE' ? 'APROBAR' : 'RECHAZAR',
-        motivo: modalAction === 'REJECT' ? rejectMotivo : undefined,
-        firma,
+        decision: 'APROBAR',
       });
-
-      setActionSuccess(
-        modalAction === 'APPROVE'
-          ? '¡Presupuesto aprobado exitosamente! El taller ha sido notificado.'
-          : 'Presupuesto rechazado. El taller se pondrá en contacto contigo.',
-      );
-      setModalAction(null);
-      fetchData();
+      setActionSuccess('¡Cotización confirmada! El taller ya puede continuar con tu vehículo.');
+      setShowRejectBox(false);
+      await fetchData();
     } catch (err: any) {
-      alert(err.response?.data?.message || 'Error al procesar la decisión.');
+      setActionError(err.response?.data?.message || 'Error al confirmar la cotización.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmReject = async () => {
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      await axios.post(`${API_URL}/job-approval/${token}/decide`, {
+        decision: 'RECHAZAR',
+        motivo: rejectMotivo.trim() || undefined,
+      });
+      setActionSuccess('Cotización rechazada. El taller se pondrá en contacto contigo.');
+      setShowRejectBox(false);
+      await fetchData();
+    } catch (err: any) {
+      setActionError(err.response?.data?.message || 'Error al registrar el rechazo.');
     } finally {
       setSubmitting(false);
     }
@@ -89,7 +96,7 @@ export default function CustomerApprovalPage() {
       <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
         <div className="text-center space-y-3">
           <Loader2 className="w-8 h-8 text-brand-500 animate-spin mx-auto" />
-          <p className="text-sm text-zinc-400">Cargando presupuesto del vehículo...</p>
+          <p className="text-sm text-zinc-400">Cargando cotización del vehículo...</p>
         </div>
       </div>
     );
@@ -103,7 +110,9 @@ export default function CustomerApprovalPage() {
             <AlertTriangle className="w-7 h-7" />
           </div>
           <h2 className="text-xl font-bold text-zinc-100">Enlace no disponible</h2>
-          <p className="text-sm text-zinc-400">{error || 'El enlace de aprobación ha expirado o es incorrecto.'}</p>
+          <p className="text-sm text-zinc-400">
+            {error || 'El enlace de cotización ha expirado o es incorrecto.'}
+          </p>
         </div>
       </div>
     );
@@ -162,14 +171,20 @@ export default function CustomerApprovalPage() {
       </header>
 
       <main className="max-w-2xl mx-auto px-4 pt-6 space-y-6">
-        {/* Banner de Estado */}
         {actionSuccess && (
           <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl flex items-start gap-3 text-emerald-400 text-sm">
             <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
             <div>
-              <p className="font-bold">¡Respuesta registrada!</p>
+              <p className="font-bold">¡Listo, respuesta confirmada!</p>
               <p className="text-xs text-emerald-300 mt-0.5">{actionSuccess}</p>
             </div>
+          </div>
+        )}
+
+        {actionError && (
+          <div className="p-4 bg-red-500/10 border border-red-500/30 rounded-2xl flex items-start gap-3 text-red-400 text-sm">
+            <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+            <p className="text-xs">{actionError}</p>
           </div>
         )}
 
@@ -177,9 +192,10 @@ export default function CustomerApprovalPage() {
           <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl flex items-center gap-3 text-emerald-400 text-sm">
             <CheckCircle2 className="w-5 h-5 shrink-0" />
             <div>
-              <p className="font-bold">Presupuesto Aprobado</p>
+              <p className="font-bold">Cotización Confirmada</p>
               <p className="text-xs text-emerald-300">
-                Aprobaste este presupuesto el {new Date(data.autorizacionDecididoEn || Date.now()).toLocaleString('es-BO')}. El taller ya está trabajando en tu vehículo.
+                Confirmaste esta cotización el{' '}
+                {new Date(data.autorizacionDecididoEn || Date.now()).toLocaleString('es-BO')}. El taller ya puede trabajar en tu vehículo.
               </p>
             </div>
           </div>
@@ -189,8 +205,10 @@ export default function CustomerApprovalPage() {
           <div className="p-4 bg-red-500/10 border border-red-500/30 rounded-2xl flex items-center gap-3 text-red-400 text-sm">
             <XCircle className="w-5 h-5 shrink-0" />
             <div>
-              <p className="font-bold">Presupuesto Rechazado</p>
-              <p className="text-xs text-red-300">Has rechazado este presupuesto. El taller no iniciará reparaciones sin un nuevo acuerdo.</p>
+              <p className="font-bold">Cotización Rechazada</p>
+              <p className="text-xs text-red-300">
+                Has rechazado esta cotización. El taller se pondrá en contacto contigo.
+              </p>
             </div>
           </div>
         )}
@@ -200,33 +218,33 @@ export default function CustomerApprovalPage() {
             <AlertTriangle className="w-5 h-5 shrink-0" />
             <div>
               <p className="font-bold">Enlace Vencido</p>
-              <p className="text-xs text-amber-300">El plazo de 72 horas para aprobar este presupuesto ha finalizado. Consulta con el taller.</p>
+              <p className="text-xs text-amber-300">
+                El plazo de 72 horas para confirmar esta cotización ha finalizado. Consulta con el taller.
+              </p>
             </div>
           </div>
         )}
 
         {/* Tarjeta del Vehículo */}
-        <section className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 shadow-lg relative overflow-hidden">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <span className="text-[11px] font-bold text-zinc-500 uppercase tracking-wider">Vehículo a Reparar</span>
-              <h2 className="text-xl sm:text-2xl font-black text-zinc-100 mt-1 flex items-center gap-2">
-                <Car className="w-6 h-6 text-brand-400 shrink-0" />
-                <span>{data.vehiculo}</span>
-              </h2>
-              <div className="flex items-center gap-3 mt-2 text-xs text-zinc-400 flex-wrap">
-                {data.placa && (
-                  <span className="px-2.5 py-1 bg-zinc-800 rounded-lg font-mono font-bold text-zinc-200">
-                    Placa: {data.placa}
-                  </span>
-                )}
-                {data.kilometraje && (
-                  <span className="text-zinc-400">
-                    Kilometraje: {Number(data.kilometraje).toLocaleString()} km
-                  </span>
-                )}
-              </div>
-            </div>
+        <section className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 shadow-lg">
+          <span className="text-[11px] font-bold text-zinc-500 uppercase tracking-wider">
+            Vehículo a Reparar
+          </span>
+          <h2 className="text-xl sm:text-2xl font-black text-zinc-100 mt-1 flex items-center gap-2">
+            <Car className="w-6 h-6 text-brand-400 shrink-0" />
+            <span>{data.vehiculo}</span>
+          </h2>
+          <div className="flex items-center gap-3 mt-2 text-xs text-zinc-400 flex-wrap">
+            {data.placa && (
+              <span className="px-2.5 py-1 bg-zinc-800 rounded-lg font-mono font-bold text-zinc-200">
+                Placa: {data.placa}
+              </span>
+            )}
+            {data.kilometraje && (
+              <span className="text-zinc-400">
+                Kilometraje: {Number(data.kilometraje).toLocaleString()} km
+              </span>
+            )}
           </div>
         </section>
 
@@ -234,7 +252,7 @@ export default function CustomerApprovalPage() {
         <section className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 space-y-3 shadow-lg">
           <div className="flex items-center gap-2 text-brand-400 font-bold text-sm">
             <Wrench className="w-4 h-4" />
-            <h3>Diagnóstico del Mecánico</h3>
+            <h3>Diagnóstico del Check Inicial</h3>
           </div>
           <p className="text-sm text-zinc-200 leading-relaxed bg-zinc-950/60 p-4 rounded-2xl border border-zinc-800/80">
             {data.diagnosticoMecanico || 'Diagnóstico y revisión técnica general realizada por el taller.'}
@@ -242,7 +260,7 @@ export default function CustomerApprovalPage() {
           {data.diagnosticoImagenes && data.diagnosticoImagenes.length > 0 && (
             <div className="space-y-2 pt-1">
               <span className="text-xs text-zinc-400 flex items-center gap-1.5 font-semibold">
-                <ImageIcon className="w-3.5 h-3.5" /> Evidencia y Fotos del Diagnóstico:
+                <ImageIcon className="w-3.5 h-3.5" /> Evidencia y Fotos:
               </span>
               <div className="flex gap-2 overflow-x-auto pb-2">
                 {data.diagnosticoImagenes.map((imgUrl: string, idx: number) => (
@@ -259,10 +277,10 @@ export default function CustomerApprovalPage() {
           )}
         </section>
 
-        {/* Desglose de Trabajos y Repuestos */}
+        {/* Desglose de Servicios, Repuestos y Mano de Obra */}
         <section className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 space-y-4 shadow-lg">
           <h3 className="font-bold text-sm text-zinc-200 flex items-center gap-2">
-            <FileText className="w-4 h-4 text-brand-400" /> Trabajos y Servicios Presupuestados
+            <FileText className="w-4 h-4 text-brand-400" /> Detalle de la Cotización
           </h3>
 
           <div className="space-y-2">
@@ -273,19 +291,30 @@ export default function CustomerApprovalPage() {
                   className="flex items-center justify-between p-3 bg-zinc-950 border border-zinc-800/80 rounded-xl text-sm"
                 >
                   <span className="text-zinc-200 font-medium">{srv.nombre}</span>
-                  <span className="font-bold text-zinc-100 font-mono">${Number(srv.precio || 0).toFixed(2)}</span>
+                  <span className="font-bold text-zinc-100 font-mono">
+                    ${Number(srv.precio || 0).toFixed(2)}
+                  </span>
                 </div>
               ))
             ) : (
               <div className="text-xs text-zinc-500 italic p-3 bg-zinc-950 rounded-xl">
-                Revisión integral y mano de obra
+                Revisión integral y servicio técnico
+              </div>
+            )}
+
+            {data.manoObra > 0 && (
+              <div className="flex items-center justify-between p-3 bg-zinc-950 border border-zinc-800/80 rounded-xl text-sm">
+                <span className="text-zinc-200 font-medium">Mano de obra</span>
+                <span className="font-bold text-zinc-100 font-mono">
+                  ${Number(data.manoObra).toFixed(2)}
+                </span>
               </div>
             )}
 
             {data.piezas && data.piezas.length > 0 && (
               <div className="pt-2 space-y-2">
                 <span className="text-xs text-zinc-400 font-semibold uppercase tracking-wider block">
-                  Repuestos / Insumos Necesarios
+                  Repuestos e Insumos
                 </span>
                 {data.piezas.map((part: any, i: number) => (
                   <div
@@ -305,139 +334,90 @@ export default function CustomerApprovalPage() {
             )}
           </div>
 
-          {/* Resumen Total */}
           <div className="pt-3 border-t border-zinc-800/80 flex items-center justify-between">
             <div>
-              <p className="text-xs text-zinc-400">Presupuesto Total Estimado</p>
+              <p className="text-xs text-zinc-400">Total Cotizado</p>
               <p className="text-xs text-zinc-500 font-mono mt-0.5">
-                (T/C Oficial Venta: {data.tipoCambioVenta} BOB/USD)
+                (T/C BCB: {Number(data.tipoCambioVenta || 6.96).toFixed(2)} BOB/USD)
               </p>
             </div>
             <div className="text-right">
               <p className="text-2xl font-black text-brand-400">
-                ${data.totalEstimadoUsd?.toFixed(2)} <span className="text-xs font-bold text-zinc-400">USD</span>
+                ${Number(data.totalEstimadoUsd || 0).toFixed(2)}{' '}
+                <span className="text-xs font-bold text-zinc-400">USD</span>
               </p>
               <p className="text-sm font-extrabold text-emerald-400 mt-0.5">
-                ~Bs. {data.totalEstimadoBob?.toFixed(2)}
+                ~Bs. {Number(data.totalEstimadoBob || 0).toFixed(2)}
               </p>
             </div>
           </div>
         </section>
 
-        {/* Botones de Acción (si no se ha decidido y no está expirado) */}
+        {/* Confirmación directa en la misma página */}
         {!yaDecidido && !expirado && (
           <div className="space-y-3 pt-2">
             <button
-              onClick={() => {
-                setModalAction('APPROVE');
-                setTimeout(clearCanvas, 100);
-              }}
-              className="w-full py-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-2xl font-extrabold text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/40 transition-all active:scale-[0.99]"
+              type="button"
+              disabled={submitting}
+              onClick={handleConfirmApprove}
+              className="w-full py-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-2xl font-extrabold text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/40 transition-all active:scale-[0.99]"
             >
-              <Check className="w-5 h-5" />
-              <span>Aprobar Presupuesto</span>
-            </button>
-            <button
-              onClick={() => setModalAction('REJECT')}
-              className="w-full py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-200 rounded-2xl font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
-            >
-              <X className="w-4 h-4" />
-              <span>Rechazar o Pedir Modificaciones</span>
-            </button>
-          </div>
-        )}
-      </main>
-
-      {/* Modal de Aprobación / Rechazo con Firma Táctil */}
-      {modalAction && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
-          <div className="w-full max-w-lg bg-zinc-900 border border-zinc-800 rounded-3xl p-5 sm:p-6 shadow-2xl relative space-y-4">
-            <button
-              onClick={() => setModalAction(null)}
-              className="absolute top-4 right-4 p-2 text-zinc-400 hover:text-zinc-200 rounded-xl hover:bg-zinc-800"
-            >
-              <X className="w-5 h-5" />
+              {submitting ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : (
+                <Check className="w-5 h-5" />
+              )}
+              <span>{submitting ? 'Confirmando...' : 'Confirmar y Aprobar Cotización'}</span>
             </button>
 
-            {modalAction === 'APPROVE' ? (
-              <>
-                <div className="flex items-center gap-2 text-emerald-400 font-bold text-lg">
-                  <PenTool className="w-5 h-5" />
-                  <h4>Firma de Aprobación del Cliente</h4>
-                </div>
-                <p className="text-xs text-zinc-400">
-                  Por favor estampa tu firma con el dedo o mouse para autorizar al taller a iniciar los trabajos por{' '}
-                  <strong className="text-zinc-200">${data.totalEstimadoUsd?.toFixed(2)} USD</strong> (~Bs.{' '}
-                  {data.totalEstimadoBob?.toFixed(2)}).
-                </p>
-
-                <div className="bg-white rounded-2xl p-2 shadow-inner">
-                  <SignaturePad
-                    ref={signaturePadRef}
-                    width={500}
-                    height={220}
-                    className="h-44 rounded-xl"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={clearCanvas}
-                    className="px-4 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-300 rounded-xl"
-                  >
-                    Borrar firma
-                  </button>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={handleDecision}
-                    className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-sm rounded-xl flex items-center gap-2"
-                  >
-                    {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                    <span>Confirmar Aprobación</span>
-                  </button>
-                </div>
-              </>
+            {!showRejectBox ? (
+              <button
+                type="button"
+                onClick={() => setShowRejectBox(true)}
+                className="w-full py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-200 rounded-2xl font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+              >
+                <X className="w-4 h-4" />
+                <span>Rechazar o Pedir Modificaciones</span>
+              </button>
             ) : (
-              <>
-                <div className="flex items-center gap-2 text-red-400 font-bold text-lg">
-                  <XCircle className="w-5 h-5" />
-                  <h4>Rechazar Presupuesto</h4>
-                </div>
-                <p className="text-xs text-zinc-400">
-                  ¿Deseas indicar al taller algún motivo o ajuste necesario en el presupuesto? (Opcional):
+              <div className="p-4 bg-zinc-900 border border-red-500/30 rounded-2xl space-y-3">
+                <p className="text-xs font-bold text-red-400">
+                  Indica el motivo o ajuste necesario (opcional):
                 </p>
                 <textarea
                   value={rejectMotivo}
                   onChange={(e) => setRejectMotivo(e.target.value)}
-                  placeholder="Ej: Deseo postergar el cambio de pastillas, o el costo supera mi presupuesto..."
-                  rows={4}
-                  className="w-full p-3 bg-zinc-950 border border-zinc-800 rounded-2xl text-sm text-zinc-100 focus:outline-none focus:border-red-500 resize-none"
+                  placeholder="Ej: Deseo postergar un repuesto o revisar el precio..."
+                  rows={3}
+                  className="w-full p-3 bg-zinc-950 border border-zinc-800 rounded-xl text-sm text-zinc-100 focus:outline-none focus:border-red-500 resize-none"
                 />
-                <div className="flex items-center justify-end gap-3 pt-2">
+                <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setModalAction(null)}
-                    className="px-4 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-300 rounded-xl"
+                    onClick={() => setShowRejectBox(false)}
+                    className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-300 rounded-xl"
                   >
                     Cancelar
                   </button>
                   <button
                     type="button"
                     disabled={submitting}
-                    onClick={handleDecision}
-                    className="px-6 py-2.5 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold text-sm rounded-xl flex items-center gap-2"
+                    onClick={handleConfirmReject}
+                    className="px-5 py-2 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold text-xs rounded-xl flex items-center gap-1.5"
                   >
-                    {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <X className="w-4 h-4" />}
+                    {submitting ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <X className="w-3.5 h-3.5" />
+                    )}
                     <span>Confirmar Rechazo</span>
                   </button>
                 </div>
-              </>
+              </div>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </main>
     </div>
   );
 }

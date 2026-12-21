@@ -228,7 +228,7 @@ export default function JobDetailModal({
           .then((r) => {
             if (!cancelled) setInventoryItems(r.data || []);
           })
-          .catch(() => {});
+          .catch(() => { });
 
         if (!isMechanic) {
           api
@@ -243,13 +243,13 @@ export default function JobDetailModal({
                 );
               }
             })
-            .catch(() => {});
+            .catch(() => { });
           api
             .get('/workshops/me/services')
             .then((r) => {
               if (!cancelled) setCatalogServices(r.data || []);
             })
-            .catch(() => {});
+            .catch(() => { });
         }
       } catch (err) {
         console.error(err);
@@ -448,7 +448,7 @@ export default function JobDetailModal({
     try {
       const res = await api.get(`/workshops/me/jobs/${detailJob.id}/cost-audits`);
       setCostAudits(res.data || []);
-    } catch {}
+    } catch { }
   };
 
   const handleSaveCostAdjustment = async () => {
@@ -1276,7 +1276,7 @@ export default function JobDetailModal({
         </div>
         <div className="text-right">
           <p className="text-[10px] text-zinc-500 font-bold uppercase">
-            Equivalente en Bolivianos (T.C. BCB {totalsBreakdown.rate.toFixed(2)} Bs/USD)
+            Equivalente en Bolivianos (T.C. BCB {Number(totalsBreakdown.rate || 6.96).toFixed(2)} Bs/USD)
           </p>
           <p className="text-xl font-extrabold text-emerald-400">
             Bs. {totalsBreakdown.totalBob.toFixed(2)}
@@ -1299,8 +1299,8 @@ export default function JobDetailModal({
             const duracion =
               w.inicio && w.fin
                 ? Math.round(
-                    ((new Date(w.fin).getTime() - new Date(w.inicio).getTime()) / 3600000) * 100,
-                  ) / 100
+                  ((new Date(w.fin).getTime() - new Date(w.inicio).getTime()) / 3600000) * 100,
+                ) / 100
                 : null;
             return (
               <div
@@ -1315,19 +1315,19 @@ export default function JobDetailModal({
                   <p className="text-[10px] text-zinc-500">
                     {w.inicio
                       ? `Inicio: ${new Date(w.inicio).toLocaleString('es-BO', {
-                          day: '2-digit',
-                          month: 'short',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}`
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}`
                       : 'Sin iniciar'}
                     {w.fin
                       ? ` · Fin: ${new Date(w.fin).toLocaleString('es-BO', {
-                          day: '2-digit',
-                          month: 'short',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}`
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}`
                       : ''}
                   </p>
                 </div>
@@ -1512,13 +1512,12 @@ export default function JobDetailModal({
                         />
                       )}
                       <div
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[10px] font-bold uppercase tracking-wider shrink-0 ${
-                          cur
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[10px] font-bold uppercase tracking-wider shrink-0 ${cur
                             ? `${meta.bg} ${meta.color}`
                             : done
                               ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500'
                               : 'bg-zinc-950 border-zinc-800 text-zinc-600'
-                        }`}
+                          }`}
                       >
                         {done ? <Check className="w-3 h-3" /> : <Icon className="w-3 h-3" />}
                         <span className="hidden sm:inline">{meta.label}</span>
@@ -1616,11 +1615,10 @@ export default function JobDetailModal({
                             key={fl.key}
                             type="button"
                             onClick={() => handleSelectFuelLevel(fl.key)}
-                            className={`py-2.5 px-1 text-center rounded-xl border text-xs font-bold transition-all ${
-                              isSelected
+                            className={`py-2.5 px-1 text-center rounded-xl border text-xs font-bold transition-all ${isSelected
                                 ? `${fl.color} ring-2 ring-amber-400/50 shadow-lg`
                                 : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                            }`}
+                              }`}
                           >
                             {fl.label}
                           </button>
@@ -1927,11 +1925,10 @@ export default function JobDetailModal({
                                 {pn.esInsumo ? 'Insumo' : 'Repuesto'}
                               </span>
                               <span
-                                className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                                  pn.inventoryItemId
+                                className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${pn.inventoryItemId
                                     ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
                                     : 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
-                                }`}
+                                  }`}
                               >
                                 {pn.inventoryItemId ? 'De inventario' : 'Por cotizar (externo)'}
                               </span>
@@ -2129,16 +2126,15 @@ export default function JobDetailModal({
                     <div className="pt-3 border-t border-zinc-800">
                       <label
                         onClick={() => !confirmingQuote && handleToggleCotizacionConfirmada()}
-                        className={`flex items-center gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
-                          detailJob.cotizacionConfirmada || detailJob.autorizacionEstado === 'APROBADO'
+                        className={`flex items-center gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${detailJob.cotizacionConfirmada || detailJob.autorizacionEstado === 'APROBADO'
                             ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
                             : 'bg-zinc-950 border-zinc-700 hover:border-cyan-500/50 text-zinc-200'
-                        }`}
+                          }`}
                       >
                         <input
                           type="checkbox"
                           checked={!!(detailJob.cotizacionConfirmada || detailJob.autorizacionEstado === 'APROBADO')}
-                          onChange={() => {}}
+                          onChange={() => { }}
                           disabled={confirmingQuote}
                           className="w-5 h-5 rounded border-zinc-600 text-emerald-500 focus:ring-emerald-500"
                         />
@@ -2578,11 +2574,10 @@ export default function JobDetailModal({
                                 key={fl.key}
                                 type="button"
                                 onClick={() => handleSelectFuelLevel(fl.key)}
-                                className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold ${
-                                  detailJob.nivelCombustible === fl.key
+                                className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold ${detailJob.nivelCombustible === fl.key
                                     ? `${fl.color} ring-1 ring-amber-400`
                                     : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                                }`}
+                                  }`}
                               >
                                 {fl.key}
                               </button>
@@ -2607,11 +2602,10 @@ export default function JobDetailModal({
                             type="button"
                             onClick={() => toggleTipoTrabajo(t)}
                             disabled={!canEditAccounting}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
-                              on
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${on
                                 ? 'bg-amber-500/10 border-amber-500/40 text-amber-300'
                                 : 'bg-zinc-900 border-zinc-800 text-zinc-400'
-                            }`}
+                              }`}
                           >
                             {workTags.some((w) => w.toLowerCase() === t.toLowerCase()) && (
                               <Tag className="w-2.5 h-2.5" />
@@ -2724,16 +2718,15 @@ export default function JobDetailModal({
                           <label
                             key={item}
                             onClick={() => !savingChecklist && canEditAccounting && handleToggleReviewCheck(item)}
-                            className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
-                              checked
+                            className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${checked
                                 ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
                                 : 'bg-zinc-950 border-zinc-800 hover:border-orange-500/40 text-zinc-300'
-                            }`}
+                              }`}
                           >
                             <input
                               type="checkbox"
                               checked={checked}
-                              onChange={() => {}}
+                              onChange={() => { }}
                               disabled={!canEditAccounting || savingChecklist}
                               className="w-4 h-4 rounded border-zinc-600 text-emerald-500 focus:ring-emerald-500"
                             />
@@ -3011,9 +3004,8 @@ export default function JobDetailModal({
                               ? 'Marca la viñeta de cotización confirmada por el cliente'
                               : undefined
                         }
-                        className={`px-5 py-3 bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm rounded-xl transition-colors flex items-center gap-2 ${
-                          blocked ? 'opacity-50 cursor-not-allowed' : ''
-                        }`}
+                        className={`px-5 py-3 bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm rounded-xl transition-colors flex items-center gap-2 ${blocked ? 'opacity-50 cursor-not-allowed' : ''
+                          }`}
                       >
                         <span>{nextLabel}</span>
                         <ChevronRight className="w-4 h-4" />

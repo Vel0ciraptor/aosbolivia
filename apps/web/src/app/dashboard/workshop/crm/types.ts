@@ -312,18 +312,18 @@ export function calcJobTotals(
 
   let descMonto = 0;
   if (detailJob?.descuentoTipo === 'PORCENTAJE') {
-    descMonto = (subtotal * (detailJob.descuentoValor || 0)) / 100;
+    descMonto = (subtotal * (Number(detailJob.descuentoValor) || 0)) / 100;
   } else if (detailJob?.descuentoTipo === 'FIJO') {
-    descMonto = detailJob.descuentoValor || 0;
+    descMonto = Number(detailJob.descuentoValor) || 0;
   }
   if (descMonto > subtotal) descMonto = subtotal;
 
   const baseImponible = subtotal - descMonto;
   const ivaMonto = detailJob?.aplicaIva
-    ? (baseImponible * (detailJob.porcentajeIva || 13)) / 100
+    ? (baseImponible * (Number(detailJob.porcentajeIva) || 13)) / 100
     : 0;
   const totalUsd = baseImponible + ivaMonto;
-  const rate = detailJob?.tipoCambioAplicado || exchangeRate || 6.96;
+  const rate = Number(detailJob?.tipoCambioAplicado) || Number(exchangeRate) || 6.96;
   const totalBob = totalUsd * rate;
 
   return {

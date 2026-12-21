@@ -145,6 +145,12 @@ export default function JobDetailModal({
 
   const [addingServicioId, setAddingServicioId] = useState('');
   const [catalogServices, setCatalogServices] = useState<any[]>([]);
+  const [reviewChecklist, setReviewChecklist] = useState<Record<string, boolean>>({
+    Servicio: false,
+    'Mano de obra': false,
+    'Repuestos e insumos': false,
+  });
+  const [savingChecklist, setSavingChecklist] = useState(false);
 
   const [costModalOpen, setCostModalOpen] = useState(false);
   const [costJustification, setCostJustification] = useState('');
@@ -179,6 +185,13 @@ export default function JobDetailModal({
     setDiagnosticoInput(data.diagnosticoMecanico || '');
     setDescripcionTrabajoInput(data.descripcionTrabajo || '');
     setConclusionesInput(data.conclusionesEntrega || '');
+    const cps = data.checkpoints || [];
+    const getCp = (name: string) => !!cps.find((c) => c.servicio === name)?.checked;
+    setReviewChecklist({
+      Servicio: getCp('Servicio'),
+      'Mano de obra': getCp('Mano de obra'),
+      'Repuestos e insumos': getCp('Repuestos e insumos'),
+    });
     setPartEdits({});
     setKmInput(data.kilometraje != null ? String(data.kilometraje) : '');
     setKmError(null);
@@ -1390,6 +1403,25 @@ export default function JobDetailModal({
       )}
     </div>
   );
+
+  const handleToggleReviewCheck = async (itemKey: string) => {
+    const nextMap = { ...reviewChecklist, [itemKey]: !reviewChecklist[itemKey] };
+    setReviewChecklist(nextMap);
+    setSavingChecklist(true);
+    try {
+      const res = await api.put(`/workshops/me/jobs/${detailJob.id}/checkpoints`, {
+        checkpoints: ['Servicio', 'Mano de obra', 'Repuestos e insumos'].map((k) => ({
+          servicio: k,
+          checked: !!nextMap[k],
+        })),
+      });
+      applyJobPatch({ checkpoints: res.data || [] });
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'No se pudo guardar el check list de revisión.');
+    } finally {
+      setSavingChecklist(false);
+    }
+  };
 
   const asignados = detailJob.mecanicosAsignados || [];
   const canMechanicAdvanceHere =
@@ -2673,6 +2705,44 @@ export default function JobDetailModal({
                   </div>
 
                   {renderTotalesCompleto()}
+
+                  {/* Check List de Revisión del Supervisor */}
+                  <div className="p-4 bg-zinc-900 border border-orange-500/30 rounded-2xl space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-orange-300 flex items-center gap-1.5">
+                        <ClipboardList className="w-4 h-4 text-orange-400" /> Check List de Revisión Contable (Supervisor)
+                      </p>
+                      {savingChecklist && <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400" />}
+                    </div>
+                    <p className="text-[11px] text-zinc-400">
+                      Verifica y marca cada punto después de revisar que los precios y cantidades estén correctos:
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(['Servicio', 'Mano de obra', 'Repuestos e insumos'] as const).map((item) => {
+                        const checked = !!reviewChecklist[item];
+                        return (
+                          <label
+                            key={item}
+                            onClick={() => !savingChecklist && canEditAccounting && handleToggleReviewCheck(item)}
+                            className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
+                              checked
+                                ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
+                                : 'bg-zinc-950 border-zinc-800 hover:border-orange-500/40 text-zinc-300'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {}}
+                              disabled={!canEditAccounting || savingChecklist}
+                              className="w-4 h-4 rounded border-zinc-600 text-emerald-500 focus:ring-emerald-500"
+                            />
+                            <span className="text-xs font-bold">{item}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
 
                   {/* Mensaje WhatsApp Contable con Vista Previa Modal */}
                   <div className="p-4 bg-emerald-950/20 border border-emerald-500/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
